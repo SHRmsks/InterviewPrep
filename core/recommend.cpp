@@ -51,7 +51,6 @@ double Rng::beta(double a, double b) {
 
 const char* slotName(Slot slot) {
   switch (slot) {
-    case Slot::Sibling: return "sibling";
     case Slot::Weak: return "weak";
     case Slot::Wildcard: return "wildcard";
     case Slot::NewPattern: return "new-pattern";
@@ -62,7 +61,7 @@ const char* slotName(Slot slot) {
 }
 
 const char* Pick::badge() const {
-  const bool dealt = slot == Slot::Sibling || slot == Slot::Weak || slot == Slot::Wildcard;
+  const bool dealt = slot == Slot::Weak || slot == Slot::Wildcard;
   return explore && dealt ? "explore" : slotName(slot);
 }
 
@@ -96,15 +95,8 @@ class Picker {
         waiting_(resources_.patterns().size(), 0), asked_(resources_.patterns().size(), 0.0),
         topicAsked_(resources_.topics().size(), 0.0), topicTried_(resources_.topics().size(), 0),
         topicWaiting_(resources_.topics().size(), 0) {
-    for (const Seed& seed : c_.seeds) {
-      for (int p : questions_[seed.question].patterns) inPlay_[p] = 1;
-    }
     for (int i = 0; i < static_cast<int>(questions_.size()); ++i) {
       const Question& q = questions_[i];
-      if (q.kind != Kind::Problem) {
-        cards_.push_back(i);
-        continue;
-      }
       const double asked = frequency(i);
       if (!q.patterns.empty()) asked_[q.patterns[0]] += asked;
       for (int t : q.topics) {
@@ -116,11 +108,11 @@ class Picker {
     for (int i : c_.waiting) hold(questions_[i]);
   }
 
-  bool pick(Lane lane, Slot slot, Pick* out) {
+  // A mock interview's two kinds.
+  bool pick(Slot slot, Pick* out) {
     switch (slot) {
-      case Slot::Sibling: return lane == Lane::Cards && cardSibling(out);   // a mock interview points nowhere
-      case Slot::Weak: return lane == Lane::Code ? problemWeak(out) : cardWeak(out);
-      case Slot::Wildcard: return lane == Lane::Code ? problemWildcard(out) : cardWildcard(out);
+      case Slot::Weak: return problemWeak(out);
+      case Slot::Wildcard: return problemWildcard(out);
       default: break;  // the queue's own kinds are never dealt: see fromQueue
     }
     return false;
@@ -198,17 +190,13 @@ class Picker {
   Rng& rng_;
   const Resources& resources_;
   const vector<Question>& questions_;
-  vector<char> inPlay_;            // patterns anything in today's queue touches
+  vector<char> inPlay_;            // patterns a new problem in today's queue touches
   vector<char> pickedToday_;       // patterns already given a new face today
   vector<int> waiting_;            // new problems in today's queue with this main pattern, picked and not graded yet
   vector<double> asked_;           // how much of what gets asked has this main pattern
   vector<double> topicAsked_;      // how much of what gets asked uses this finer topic
   vector<char> topicTried_;        // a problem of this topic has been graded, or one is waiting
   vector<char> topicWaiting_;      // a new problem of this topic is waiting in today's queue
-  vector<int> cards_;              // every question that is a card
-  size_t nextSeed_ = 0;
-
-  const vector<int>& allCards() const { return cards_; }
 
   /*
   A new face in today's queue holds its place. Its pattern and finer topics
@@ -220,7 +208,6 @@ class Picker {
       inPlay_[p] = 1;
       pickedToday_[p] = 1;
     }
-    if (q.kind != Kind::Problem) return;
     if (!q.patterns.empty()) waiting_[q.patterns[0]] += 1;
     for (int t : q.topics) {
       topicTried_[t] = 1;
@@ -231,21 +218,16 @@ class Picker {
   // New problems of this pattern you solved in the last RECENT_DAYS, each counted by how it went. Graded ones only.
   double recentSolved(int pattern) const { return c_.profile->patterns[pattern].recentSolved; }
 
+  // Can be handed out as new: the section's own and not done yet (RecommendContext::fresh), and not taken.
   bool isUnseen(int i) const {
-    return (*c_.states)[i].track == Track::New && !(*c_.taken)[i];
+    const bool fresh = c_.fresh.empty() ? (*c_.states)[i].track == Track::New : c_.fresh[i] != 0;
+    return fresh && !(*c_.taken)[i];
   }
 
   // A company you target narrows the problems to the ones it asks.
   bool eligibleProblem(int i) const {
-    return questions_[i].kind == Kind::Problem && isUnseen(i) && (c_.includePremium || !questions_[i].premium) &&
+    return isUnseen(i) && (c_.includePremium || !questions_[i].premium) &&
            (c_.company < 0 || resources_.frequency(i, c_.company) > 0);
-  }
-
-  bool eligibleCard(int i) const {
-    const Question& q = questions_[i];
-    if (q.kind == Kind::Problem || !isUnseen(i)) return false;
-    int deck = resources_.deckIndex(q.deck);
-    return deck < 0 || deck >= static_cast<int>(c_.deckOff.size()) || !c_.deckOff[deck];
   }
 
   bool anyEligible(const vector<int>& pool) const {
@@ -346,10 +328,6 @@ class Picker {
     for (const auto& entry : pool) weights.push_back(entry.second);
     const int k = drawShare(weights);
     return k < 0 ? -1 : pool[k].first;
-  }
-
-  static double cardLevelScore(const Question& q) {
-    return q.level == 1 ? 1.0 : q.level == 2 ? 0.6 : 0.2;
   }
 
   // ── The queue's new problems ────────────────────────────────────────────
@@ -709,105 +687,22 @@ class Picker {
     *out = {best, Slot::Wildcard, "Wildcard: " + patterns[chosen].name + ". Nothing in today's queue points here."};
     return true;
   }
-
-  // ── Cards ───────────────────────────────────────────────────────────────
-
-  bool cardSibling(Pick* out) {
-    // Turns a recent miss into practice on the same patterns.
-    while (nextSeed_ < c_.seeds.size()) {
-      const Seed seed = c_.seeds[nextSeed_++];
-      const Question& from = questions_[seed.question];
-      int best = -1;
-      double bestScore = -1;
-      for (int p : from.patterns) {
-        for (int i : resources_.patterns()[p].cards) {
-          if (!eligibleCard(i)) continue;
-          const Question& q = questions_[i];
-          const double score = cardLevelScore(q) + W_NOISE * rng_.uniform();
-          if (score > bestScore) { bestScore = score; best = i; }
-        }
-      }
-      if (best >= 0) {
-        *out = {best, Slot::Sibling, "Related to " + from.title};
-        return true;
-      }
-    }
-    return false;
-  }
-
-  // The card on your weakest pattern, among the decks switched on. Easier cards first, as everywhere.
-  bool cardWeak(Pick* out) {
-    int best = -1, weakest = -1;
-    double bestScore = -1;
-    for (int i : allCards()) {
-      if (!eligibleCard(i)) continue;
-      const Question& q = questions_[i];
-      double weakness = 0;
-      int at = -1;
-      for (int p : q.patterns) {
-        if (at < 0 || 1.0 - mastery(p) > weakness) {
-          weakness = 1.0 - mastery(p);
-          at = p;
-        }
-      }
-      const double score = 1.5 * weakness + cardLevelScore(q) + W_NOISE * rng_.uniform();
-      if (score > bestScore) {
-        bestScore = score;
-        best = i;
-        weakest = at;
-      }
-    }
-    if (best < 0) return false;
-    const int deck = resources_.deckIndex(questions_[best].deck);
-    const string from = deck >= 0 ? resources_.decks()[deck].title : questions_[best].deck;
-    // A pattern with no history yet isn't a weak spot, so it isn't called one.
-    const bool fresh = weakest < 0 || c_.profile->patterns[weakest].attempts == 0;
-    string why = "From " + from;
-    if (weakest >= 0) why = string(fresh ? "New ground: " : "Weak spot: ") + resources_.patterns()[weakest].name + ", from " + from;
-    *out = {best, Slot::Weak, why, fresh};
-    return true;
-  }
-
-  bool cardWildcard(Pick* out) {
-    vector<int> open;
-    for (int d = 0; d < static_cast<int>(resources_.decks().size()); ++d) {
-      for (int i : resources_.decks()[d].cards) {
-        if (eligibleCard(i)) { open.push_back(d); break; }
-      }
-    }
-    if (open.empty()) return false;
-    const int deck = open[rng_.below(static_cast<int>(open.size()))];
-    int best = -1;
-    double bestScore = -1;
-    for (int i : resources_.decks()[deck].cards) {
-      if (!eligibleCard(i)) continue;
-      const double score = cardLevelScore(questions_[i]) + 2 * rng_.uniform();
-      if (score > bestScore) { bestScore = score; best = i; }
-    }
-    if (best < 0) return false;
-    *out = {best, Slot::Wildcard, "Wildcard from " + resources_.decks()[deck].title};
-    return true;
-  }
 };
 
 }  // namespace
 
-vector<Pick> recommend(Lane lane, int count, RecommendContext& context, Rng& rng) {
+vector<Pick> recommend(int count, RecommendContext& context, Rng& rng) {
   vector<Pick> picks;
   Picker picker(context, rng);
   const int slotKinds = static_cast<int>(size(SLOT_ORDER));
-  const bool queue = lane == Lane::Code && !context.mock;
 
   for (int i = 0; i < count; ++i) {
     Pick pick;
-    bool found = queue && picker.fromQueue(i, &pick);
-    /*
-    A slot that cannot be filled (no seeds yet, say) falls through to the
-    next kind, so a brand new user still gets a full queue.
-    */
+    bool found = !context.mock && picker.fromQueue(i, &pick);
+    // A kind that cannot be filled falls through to the next, so the pick is still made.
     for (int attempt = 0; attempt < slotKinds && !found; ++attempt) {
       const Slot slot = SLOT_ORDER[(context.slotOffset + i + attempt) % slotKinds];
-      found = picker.pick(lane, slot, &pick);
+      found = picker.pick(slot, &pick);
     }
     if (!found) break;
     picker.accept(pick);

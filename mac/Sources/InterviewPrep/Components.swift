@@ -20,26 +20,26 @@ struct TrackDot: View {
     }
 }
 
-/// How far a card is through its track's expires, as small dots beside it in a list.
+/// How far a problem is through its track's checks, as small dots beside it in a list.
 struct Pips: View {
-    let card: Card
+    let problem: Problem
 
     var body: some View {
         HStack(spacing: 3) {
-            ForEach(0..<card.steps, id: \.self) { index in
+            ForEach(0..<problem.steps, id: \.self) { index in
                 Capsule()
-                    .fill(index <= card.step ? Theme.color(track: card.track) : Theme.line)
-                    .opacity(index == card.step ? 0.4 : 1)
+                    .fill(index <= problem.step ? Theme.color(track: problem.track) : Theme.line)
+                    .opacity(index == problem.step ? 0.4 : 1)
                     .frame(width: 12, height: 4)
             }
         }
-        .help(card.position)
+        .help(problem.position)
     }
 }
 
-/// Where this card is on its way out, as the core lays out its checks.
+/// Where this problem is on its way out, as the core lays out its checks.
 struct Rail: View {
-    let card: Card
+    let problem: Problem
 
     private struct Stop: Identifiable {
         let id: Int
@@ -48,10 +48,10 @@ struct Rail: View {
     }
 
     private var stops: [Stop] {
-        (card.rail ?? []).enumerated().map { Stop(id: $0.offset, track: $0.element.track, gap: $0.element.gap) }
+        (problem.rail ?? []).enumerated().map { Stop(id: $0.offset, track: $0.element.track, gap: $0.element.gap) }
     }
 
-    private var here: Int { min(card.railAt ?? 0, max(0, stops.count - 1)) }
+    private var here: Int { min(problem.railAt ?? 0, max(0, stops.count - 1)) }
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
@@ -87,7 +87,7 @@ struct Rail: View {
             .frame(width: 46)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(card.position)
+        .accessibilityLabel(problem.position)
     }
 
     @ViewBuilder
@@ -160,74 +160,3 @@ struct Meter: View {
     }
 }
 
-struct CodeBlock: View {
-    let code: String
-
-    var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            Text(code)
-                .font(.system(size: 13, design: .monospaced))
-                .foregroundStyle(Theme.ink)
-                .textSelection(.enabled)
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .background(Theme.paper)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.line2))
-    }
-}
-
-/// A plain code editor. SwiftUI's TextEditor applies smart quotes and dashes on
-/// macOS, which silently corrupts typed code, so this turns all of that off.
-struct CodeEditor: NSViewRepresentable {
-    @Binding var text: String
-
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
-
-    func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSTextView.scrollableTextView()
-        guard let view = scroll.documentView as? NSTextView else { return scroll }
-        view.delegate = context.coordinator
-        view.font = NSFont.monospacedSystemFont(ofSize: 13.5, weight: .regular)
-        view.isRichText = false
-        view.allowsUndo = true
-        view.isAutomaticQuoteSubstitutionEnabled = false
-        view.isAutomaticDashSubstitutionEnabled = false
-        view.isAutomaticTextReplacementEnabled = false
-        view.isAutomaticSpellingCorrectionEnabled = false
-        view.isContinuousSpellCheckingEnabled = false
-        view.isGrammarCheckingEnabled = false
-        view.smartInsertDeleteEnabled = false
-        view.textContainerInset = NSSize(width: 8, height: 10)
-        view.drawsBackground = false
-        view.string = text
-        scroll.drawsBackground = false
-        DispatchQueue.main.async { view.window?.makeFirstResponder(view) }
-        return scroll
-    }
-
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
-        guard let view = scroll.documentView as? NSTextView, view.string != text else { return }
-        view.string = text
-    }
-
-    final class Coordinator: NSObject, NSTextViewDelegate {
-        let parent: CodeEditor
-
-        init(_ parent: CodeEditor) { self.parent = parent }
-
-        func textDidChange(_ notification: Notification) {
-            guard let view = notification.object as? NSTextView else { return }
-            parent.text = view.string
-        }
-
-        func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-            if selector == #selector(NSResponder.insertTab(_:)) {
-                textView.insertText("    ", replacementRange: textView.selectedRange())
-                return true
-            }
-            return false
-        }
-    }
-}

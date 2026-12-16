@@ -51,103 +51,11 @@ static void print(Track t) { printf("      got %s\n", trackName(t)); }
 
 static const Click B = Click::Blue, Y = Click::Yellow, R = Click::Red;
 
-// Applies clicks to a card, each on the exact day it falls due.
-static CardState walk(initializer_list<Click> clicks) {
-  CardState s;
-  int day = 1;
-  for (Click c : clicks) {
-    s = applyClick(s, c, day);
-    if (s.track != Track::Retired) day = s.due;
-  }
-  return s;
-}
-
-static void expectPosition(const CardState& s, Track track, int step, int gapFromLastClick) {
-  CHECK_EQ(s.track, track);
-  CHECK_EQ(s.step, step);
-  if (track != Track::Retired) CHECK_EQ(s.due - s.lastDay, gapFromLastClick);
-}
-
-// ── Cards, rule 1: Blue ───────────────────────────────────────────────────
-
-static void testBlueExpires() {
-  // First Blue: check at day 7.
-  expectPosition(walk({B}), Track::Blue, 0, 7);
-  // Passed day 7: check at day 15.
-  expectPosition(walk({B, B}), Track::Blue, 1, 15);
-  // Two consecutive Blues after the first and the card is gone.
-  expectPosition(walk({B, B, B}), Track::Retired, 0, 0);
-  // Gone means gone: nothing is ever due.
-  CHECK(!isDue(walk({B, B, B}), 99999));
-}
-
-static void testBlueConsecutiveBreaks() {
-  expectPosition(walk({B, Y}), Track::Yellow, 0, 3);
-  expectPosition(walk({B, R}), Track::Red, 0, 1);
-  expectPosition(walk({B, B, Y}), Track::Yellow, 0, 3);
-  expectPosition(walk({B, B, R}), Track::Red, 0, 1);
-}
-
-// ── Cards, rule 2: Yellow ─────────────────────────────────────────────────
-
-static void testYellowExpires() {
-  expectPosition(walk({Y}), Track::Yellow, 0, 3);          // 3-day check
-  expectPosition(walk({Y, B}), Track::Yellow, 1, 7);       // 7-day check
-  expectPosition(walk({Y, B, B}), Track::Blue, 0, 7);      // first real Blue
-  // And from there it behaves like any first Blue.
-  expectPosition(walk({Y, B, B, B}), Track::Blue, 1, 15);
-  expectPosition(walk({Y, B, B, B, B}), Track::Retired, 0, 0);
-}
-
-static void testYellowFailureGoesRed() {
-  // "any failed in 3 day Y becomes R again"
-  expectPosition(walk({Y, R}), Track::Red, 0, 1);
-  expectPosition(walk({Y, Y}), Track::Red, 0, 1);
-  // The 7-day check too.
-  expectPosition(walk({Y, B, R}), Track::Red, 0, 1);
-  expectPosition(walk({Y, B, Y}), Track::Red, 0, 1);
-}
-
-// ── Cards, rule 3: Red ────────────────────────────────────────────────────
-
-static void testRedExpires() {
-  expectPosition(walk({R}), Track::Red, 0, 1);              // next day
-  expectPosition(walk({R, B}), Track::Red, 1, 3);           // 3-day check
-  expectPosition(walk({R, B, B}), Track::Red, 2, 7);        // 7-day check
-  expectPosition(walk({R, B, B, B}), Track::Blue, 0, 7);    // first real Blue
-  expectPosition(walk({R, B, B, B, B}), Track::Blue, 1, 15);
-  expectPosition(walk({R, B, B, B, B, B}), Track::Retired, 0, 0);
-}
-
-static void testRedStaysRed() {
-  // "next day 3 day 7 day R remains R again": a Red at any check restarts.
-  expectPosition(walk({R, R}), Track::Red, 0, 1);
-  expectPosition(walk({R, B, R}), Track::Red, 0, 1);
-  expectPosition(walk({R, B, B, R}), Track::Red, 0, 1);
-}
-
-static void testRedYellowRepeats() {
-  /*
-  Not stated in the brief. A Yellow on a Red card repeats the same check:
-  it does not count as the Blue the check needs, and it does not restart.
-  */
-  expectPosition(walk({R, Y}), Track::Red, 0, 1);
-  expectPosition(walk({R, B, Y}), Track::Red, 1, 3);
-  expectPosition(walk({R, B, B, Y}), Track::Red, 2, 7);
-}
-
-static void testRetiredCanComeBack() {
-  // Retired cards never come back on their own, only if you redo one by hand.
-  expectPosition(walk({B, B, B, B}), Track::Retired, 0, 0);
-  expectPosition(walk({B, B, B, Y}), Track::Yellow, 0, 3);
-  expectPosition(walk({B, B, B, R}), Track::Red, 0, 1);
-}
-
 // ── Problems: the schedule chosen on 2026-11-08 ───────────────────────────
 
 // Applies clicks to a problem, each on the exact day it falls due.
-static CardState walkProblem(initializer_list<Click> clicks, const string& id = "lc1") {
-  CardState s;
+static ProblemState walkProblem(initializer_list<Click> clicks, const string& id = "lc1") {
+  ProblemState s;
   int day = 1;
   for (Click c : clicks) {
     s = applyClick(s, c, day, PROBLEM_SCHEDULE, seedOf(id));
@@ -157,7 +65,7 @@ static CardState walkProblem(initializer_list<Click> clicks, const string& id = 
 }
 
 // Where it stands, with the next check anywhere from `low` to `high` days on.
-static void expectProblem(const CardState& s, Track track, int step, int low, int high) {
+static void expectProblem(const ProblemState& s, Track track, int step, int low, int high) {
   CHECK_EQ(s.track, track);
   CHECK_EQ(s.step, step);
   if (track != Track::Retired) {
@@ -185,10 +93,10 @@ static void testProblemMissed() {
 
 static void testProblemSlipStartsThatRoutine() {
   // Can't do it at all: the missed routine. Needs a hint: the hint routine.
-  for (const CardState& s : {walkProblem({B, R}), walkProblem({Y, R}), walkProblem({R, R}), walkProblem({R, B, R})}) {
+  for (const ProblemState& s : {walkProblem({B, R}), walkProblem({Y, R}), walkProblem({R, R}), walkProblem({R, B, R})}) {
     expectProblem(s, Track::Red, 0, 1, 4);
   }
-  for (const CardState& s : {walkProblem({B, Y}), walkProblem({Y, Y}), walkProblem({R, Y}), walkProblem({R, B, Y})}) {
+  for (const ProblemState& s : {walkProblem({B, Y}), walkProblem({Y, Y}), walkProblem({R, Y}), walkProblem({R, B, Y})}) {
     expectProblem(s, Track::Yellow, 0, 5, 10);
   }
   // Gone stays gone unless you redo it by hand.
@@ -209,8 +117,8 @@ static void testProblemExtraDaysAreFixedButSpread() {
   // Each check draws again: the second check of a miss isn't tied to the first.
   set<pair<int, int>> pairs;
   for (int i = 1; i <= 300; ++i) {
-    const CardState first = walkProblem({R}, "lc" + to_string(i));
-    const CardState second = walkProblem({R, B}, "lc" + to_string(i));
+    const ProblemState first = walkProblem({R}, "lc" + to_string(i));
+    const ProblemState second = walkProblem({R, B}, "lc" + to_string(i));
     pairs.insert({first.due - 1, second.due - first.due});
   }
   CHECK(pairs.size() > 12);
@@ -219,19 +127,21 @@ static void testProblemExtraDaysAreFixedButSpread() {
 // ── Rule 4: delays ────────────────────────────────────────────────────────
 
 static void testGapCountsFromActualDay() {
-  // First Blue on day 1, so the next check is due day 8. Done late, on day 20.
-  CardState s = applyClick(CardState(), B, 1);
-  CHECK_EQ(s.due, 8);
+  // A miss on day 1, so its first check is due by day 5. Done late, on day 20.
+  ProblemState s = applyClick(ProblemState(), R, 1);
+  CHECK(s.due >= 2 && s.due <= 5);
   s = applyClick(s, B, 20);
-  // Next gap runs from day 20, the day it was actually done.
-  CHECK_EQ(s.due, 35);
-  CHECK_EQ(s.track, Track::Blue);
+  // The next gap, 5 to 10 days, runs from day 20, the day it was actually done.
+  CHECK(s.due >= 25 && s.due <= 30);
+  CHECK_EQ(s.track, Track::Red);
   CHECK_EQ(s.step, 1);
 }
 
-static void testLateCardIsNotPunished() {
-  CardState s = applyClick(CardState(), Y, 1);
-  CHECK(isDue(s, 4));
+static void testLateProblemIsNotPunished() {
+  // Needed a hint on day 1: one check, 5 to 10 days on.
+  ProblemState s = applyClick(ProblemState(), Y, 1);
+  CHECK(!isDue(s, 5));
+  CHECK(isDue(s, 11));
   CHECK(isDue(s, 400));           // waits as long as it takes
   CHECK_EQ(s.track, Track::Yellow);  // no decay while waiting
   CHECK_EQ(s.step, 0);
@@ -251,9 +161,10 @@ static void testStudyClockSkipsIdleDays() {
   CHECK_EQ(clock.day(mon + 3), 2);
   CHECK_EQ(clock.day(mon + 4), 3);
 
-  // A Red graded Monday is due on day 2, which only arrives when you return.
-  CardState s = applyClick(CardState(), R, clock.day(mon));
-  CHECK_EQ(s.due, 2);
+  // A miss graded Monday comes back 1 to 4 study days on: day 2 at the soonest, which only arrives when you return.
+  ProblemState s = applyClick(ProblemState(), R, clock.day(mon));
+  CHECK(s.due >= 2 && s.due <= 5);
+  CHECK(!isDue(s, clock.day(mon)));
 }
 
 static void testCalendarClockCountsEveryDay() {
@@ -276,7 +187,7 @@ static void testDayRollover() {
 // ── Rule 5: queue order ───────────────────────────────────────────────────
 
 static void testQueueOrder() {
-  CardState red, yellow, blue;
+  ProblemState red, yellow, blue;
   red.track = Track::Red; red.due = 10;
   yellow.track = Track::Yellow; yellow.due = 10;
   blue.track = Track::Blue; blue.due = 10;
@@ -286,7 +197,7 @@ static void testQueueOrder() {
   blue.due = 7;
   CHECK(servedBefore(blue, red, 10));
   // Same priority: older due day first.
-  CardState a, b;
+  ProblemState a, b;
   a.track = b.track = Track::Red;
   a.due = 5; b.due = 5;
   CHECK(!servedBefore(a, b, 5));
@@ -294,7 +205,7 @@ static void testQueueOrder() {
 
 // ── Whole engine, over tiny resources ─────────────────────────────────────
 
-// lc1 to lc`googleAsked` are asked at Google, the rest by no company.
+// lc1 to lc`googleAsked` are asked at Google, the rest by no company. None is on the Top Interview 150 list.
 static string tinyResources(int googleAsked = 0) {
   string problems;
   for (int i = 1; i <= 40; ++i) {
@@ -308,21 +219,13 @@ static string tinyResources(int googleAsked = 0) {
                 to_string(i) + ",\"p\":[" + to_string(pattern) + "],\"g\":[" +
                 to_string(pattern) + "],\"m\":\"5555\"" + topics + google + "}";
   }
-  string cards;
-  for (int i = 1; i <= 40; ++i) {
-    if (i > 1) cards += ',';
-    cards += "{\"id\":\"signals-" + to_string(i) + "\",\"type\":\"flash\",\"deck\":\"signals\",\"q\":\"Q" +
-             to_string(i) + "\",\"a\":\"A\",\"patterns\":[" + to_string(i % 4) +
-             "],\"skill\":\"recog\",\"level\":1}";
-  }
   return "{\"patterns\":[{\"slug\":\"two-pointers\",\"name\":\"Two pointers\"},"
          "{\"slug\":\"heap\",\"name\":\"Heap\"},{\"slug\":\"trie\",\"name\":\"Trie\"},"
          "{\"slug\":\"greedy\",\"name\":\"Greedy\"}],"
          "\"topics\":[{\"slug\":\"heap/top-k\",\"name\":\"Top k\",\"signal\":\"Keep the k best.\",\"pattern\":1},"
          "{\"slug\":\"heap/two-heaps\",\"name\":\"Two heaps\",\"signal\":\"A running median.\",\"pattern\":1}],"
          "\"tags\":[\"a\",\"b\",\"c\",\"d\"],\"companies\":[{\"slug\":\"google\",\"name\":\"Google\"}],"
-         "\"decks\":[{\"slug\":\"signals\",\"title\":\"Pattern signals\"}],"
-         "\"problems\":[" + problems + "],\"cards\":[" + cards + "]}";
+         "\"problems\":[" + problems + "]}";
 }
 
 static Json call(Engine& engine, const string& request) {
@@ -337,11 +240,27 @@ static string gradeRequest(const string& id, const char* grade, const char* now)
   return "{\"cmd\":\"grade\",\"id\":\"" + id + "\",\"grade\":\"" + grade + "\",\"now\":\"" + now + "\"}";
 }
 
+static void chooseSection(Engine& engine, const char* section) {
+  call(engine, string("{\"cmd\":\"settings\",\"set\":{\"section\":\"") + section + "\"}}");
+}
+
+/*
+A new engine works in the Top Interview 150, and a progress file that names no
+section loads the same way. The tests about the ordinary queue run on problems
+that aren't on that list, so they choose the other section first. The choice
+is saved, as a front end would, so a test that watches "dirty" starts clean.
+*/
+static void workInCode(Engine& engine) {
+  chooseSection(engine, SECTION_CODE);
+  engine.saveState();
+}
+
 static void testBoundedQueueRollsOver() {
   Engine engine;
-  CHECK(engine.loadResources(tinyResources()) == 80);
+  CHECK(engine.loadResources(tinyResources()) == 40);
   // The calendar clock, so four days on every miss's first check is due.
   CHECK(engine.loadState("{\"settings\":{\"codeCap\":3,\"codeNew\":1,\"clock\":\"calendar\"}}"));
+  workInCode(engine);
 
   // Fail seven problems on one day, so all seven are due four days later.
   for (int i = 1; i <= 7; ++i) {
@@ -355,7 +274,7 @@ static void testBoundedQueueRollsOver() {
   for (const Json& item : later["code"]["items"].items()) reviews += item["slot"].asStr() == "review";
   CHECK_EQ(reviews, 2);
 
-  // Do both reviews. Tomorrow the rolled cards are at the front, not lost.
+  // Do both reviews. Tomorrow the rolled checks are at the front, not lost.
   for (const Json& item : later["code"]["items"].items()) {
     if (item["slot"].asStr() == "review") {
       call(engine, gradeRequest(item["id"].asStr(), "b", "2026-11-06T21:00"));
@@ -369,6 +288,7 @@ static void testReviewsADayLimitTheChecks() {
   Engine engine;
   engine.loadResources(tinyResources());
   CHECK(engine.loadState("{\"settings\":{\"codeCap\":8,\"codeNew\":1,\"codeReviews\":3,\"clock\":\"calendar\"}}"));
+  workInCode(engine);
   for (int i = 1; i <= 7; ++i) call(engine, gradeRequest("lc" + to_string(i), "r", "2026-11-02T20:00"));
 
   // Seven due and room for eight, but at most three checks. The rest wait.
@@ -418,6 +338,7 @@ static void testUnfinishedNewFacesStay() {
   Engine engine;
   engine.loadResources(tinyResources());
   CHECK(engine.loadState("{\"settings\":{\"codeCap\":3,\"codeNew\":1}}"));
+  workInCode(engine);
   auto today = [&](const char* now) { return call(engine, string("{\"cmd\":\"today\",\"now\":\"") + now + "\"}"); };
 
   // Day one: the new face, plus two you pulled. You grade one of the pulls.
@@ -459,6 +380,7 @@ static void testKeptNewFacesStayInsideTheBound() {
   Engine engine;
   engine.loadResources(tinyResources());
   CHECK(engine.loadState("{\"settings\":{\"codeCap\":3,\"codeNew\":1,\"clock\":\"calendar\"}}"));
+  workInCode(engine);
   const Json day1 = call(engine, "{\"cmd\":\"today\",\"now\":\"2026-11-02T09:00\"}");
   const string kept = laneIds(day1, "code")[0];
 
@@ -490,6 +412,7 @@ static void testKeptNewFacesStayInsideTheBound() {
   Engine puller;
   puller.loadResources(tinyResources());
   CHECK(puller.loadState("{\"settings\":{\"codeCap\":3,\"codeNew\":1,\"clock\":\"calendar\"}}"));
+  workInCode(puller);
   const auto mine = laneIds(call(puller, "{\"cmd\":\"more\",\"now\":\"2026-11-02T09:00\",\"lane\":\"code\",\"n\":2}"), "code");
   CHECK_EQ(static_cast<int>(mine.size()), 3);
   failed = 0;
@@ -505,17 +428,12 @@ static void testKeptNewFacesStayInsideTheBound() {
   CHECK_EQ(reviews, 2);
   CHECK_EQ(static_cast<int>(next["code"]["items"].size()), 5);   // 2 reviews and the 3 you have, 2 of them pulled
   CHECK_EQ(next["code"]["overflow"].asInt(), 5);
-
-  // A deck you turn off takes its waiting cards with it. The tiny deck drills coding, so it starts off.
-  call(engine, "{\"cmd\":\"settings\",\"set\":{\"decksOff\":[]}}");
-  CHECK(!call(engine, "{\"cmd\":\"today\",\"now\":\"2026-11-07T09:00\"}")["cards"]["items"].items().empty());
-  call(engine, "{\"cmd\":\"settings\",\"set\":{\"decksOff\":[\"signals\"]}}");
-  CHECK(call(engine, "{\"cmd\":\"today\",\"now\":\"2026-11-07T10:00\"}")["cards"]["items"].items().empty());
 }
 
 static void testPlanIsStableWithinADay() {
   Engine engine;
   engine.loadResources(tinyResources());
+  workInCode(engine);
   string a = call(engine, "{\"cmd\":\"today\",\"now\":\"2026-11-02T09:00\"}")["code"]["items"].dump();
   string b = call(engine, "{\"cmd\":\"today\",\"now\":\"2026-11-02T23:00\"}")["code"]["items"].dump();
   CHECK_EQ(a, b);
@@ -524,6 +442,7 @@ static void testPlanIsStableWithinADay() {
 static void testPlanSurvivesSaveAndLoad() {
   Engine one;
   one.loadResources(tinyResources());
+  workInCode(one);
   call(one, "{\"cmd\":\"today\",\"now\":\"2026-11-02T09:00\"}");
   call(one, gradeRequest("lc3", "y", "2026-11-02T09:30"));
   const string saved = one.saveState();
@@ -542,17 +461,18 @@ static void testRegradeAndUndo() {
   call(engine, gradeRequest("lc1", "r", "2026-11-02T09:00"));
   // A second click the same day corrects the first rather than stacking.
   Json fixed = call(engine, gradeRequest("lc1", "b", "2026-11-02T09:05"));
-  CHECK_EQ(fixed["card"]["track"].asStr(), string("blue"));
-  CHECK_EQ(fixed["card"]["attempts"].asInt(), 1);
+  CHECK_EQ(fixed["problem"]["track"].asStr(), string("blue"));
+  CHECK_EQ(fixed["problem"]["attempts"].asInt(), 1);
   // Undo removes it entirely.
   call(engine, "{\"cmd\":\"undo\",\"id\":\"lc1\"}");
-  Json card = call(engine, "{\"cmd\":\"card\",\"id\":\"lc1\",\"now\":\"2026-11-02T09:06\"}");
-  CHECK_EQ(card["card"]["track"].asStr(), string("new"));
+  Json shown = call(engine, "{\"cmd\":\"problem\",\"id\":\"lc1\",\"now\":\"2026-11-02T09:06\"}");
+  CHECK_EQ(shown["problem"]["track"].asStr(), string("new"));
 }
 
 static void testRecommenderOnlyPicksUnseen() {
   Engine engine;
   engine.loadResources(tinyResources());
+  workInCode(engine);
   for (int i = 1; i <= 30; ++i) call(engine, gradeRequest("lc" + to_string(i), "b", "2026-11-02T09:00"));
   Json picks = call(engine, "{\"cmd\":\"recommend\",\"now\":\"2026-11-03T09:00\",\"n\":5}");
   CHECK_EQ(static_cast<int>(picks["rows"].size()), 5);
@@ -566,16 +486,17 @@ static void testOldPicksMakeWay() {
   CHECK(engine.loadState(R"({"v":2,"settings":{"codeCap":3,"codeNew":1,"decksOff":[]},"plan":{"date":"2026-11-02","pulls":0,
     "code":[{"id":"lc5","slot":"coach","why":"Coach: Heap, 30% of new problems"},{"id":"lc6","slot":"explore","why":"x"}],
     "cards":[{"id":"signals-1","slot":"weak","why":"x"}]}})"));
+  workInCode(engine);
   // That day stays as it was.
   CHECK(laneIds(call(engine, "{\"cmd\":\"today\",\"now\":\"2026-11-02T10:00\"}"), "code") ==
         vector<string>({"lc5", "lc6"}));
-  // The next queue lets the new picker choose. Cards you were given stay.
+  // The next queue lets the new picker choose.
   const Json next = call(engine, "{\"cmd\":\"today\",\"now\":\"2026-11-03T10:00\"}");
+  CHECK(!next["code"]["items"].items().empty());
   for (const Json& item : next["code"]["items"].items()) {
     const string slot = item["slot"].asStr();
     CHECK(slot == "new-pattern" || slot == "new-topic" || slot == "practice");
   }
-  CHECK(laneIds(next, "cards")[0] == "signals-1");
 }
 
 static void testMemorizationSignal() {
@@ -599,6 +520,7 @@ static void testWeakSlotAimsAtWeakPatterns() {
   */
   Engine engine;
   engine.loadResources(tinyResources());
+  workInCode(engine);
   int problem = 1;
   for (const char* now : {"2026-11-02T09:00", "2026-11-03T09:00", "2026-11-04T09:00"}) {
     for (int k = 0; k < 8; ++k, ++problem) {
@@ -614,44 +536,24 @@ static void testWeakSlotAimsAtWeakPatterns() {
       CHECK(slot == "weak" || slot == "wildcard" || slot == "explore");   // a mock is never tailored by the queue's kinds
       if (slot != "weak") continue;
       ++weakSlots;
-      Json detail = call(engine, "{\"cmd\":\"card\",\"id\":\"" + row["id"].asStr() + "\",\"now\":\"2026-11-05T09:00\"}");
-      onWeak += detail["card"]["patterns"].items()[0]["slug"].asStr() == "two-pointers";
+      Json detail = call(engine, "{\"cmd\":\"problem\",\"id\":\"" + row["id"].asStr() + "\",\"now\":\"2026-11-05T09:00\"}");
+      onWeak += detail["problem"]["patterns"].items()[0]["slug"].asStr() == "two-pointers";
     }
   }
   CHECK(weakSlots > 150);
   CHECK(onWeak * 2 > weakSlots);   // well above the one in four of chance
 }
 
-static void testTriviaMissesDoNotDriveTheNeeds() {
-  // Regression. A missed OS card is not evidence about how you code.
-  string json = tinyResources();
-  const string needle = "\"cards\":[";
-  json.insert(json.find(needle) + needle.size(),
-              "{\"id\":\"os-1\",\"type\":\"flash\",\"deck\":\"os\",\"q\":\"Q\",\"a\":\"A\",\"patterns\":[],\"skill\":\"explain\",\"level\":1},");
+static void testOldMissTagsAreNeverRead() {
+  // What older versions asked after a miss stays in the log and is never read: only the coach names a need.
   Resources resources;
-  CHECK(resources.load(json, nullptr) == 81);
+  CHECK(resources.load(tinyResources(), nullptr) == 40);
   Clock clock;
   clock.markActive(100);
-  auto miss = [](const char* id) {
-    Event e;
-    e.id = id;
-    e.click = Click::Red;
-    e.date = 100;
-    return e;
-  };
-  const Profile trivia = buildProfile(resources, {miss("os-1")}, clock, clock.day(100));
-  for (double n : trivia.needs) CHECK_EQ(n, 0.0);
-
-  // The same miss on a card that drills something does count: a signal card drills seeing the pattern.
-  const Profile signal = buildProfile(resources, {miss("os-1"), miss("signals-1")}, clock, clock.day(100));
-  CHECK(signal.needs[SEEING_NEED] > 0);
-  CHECK_EQ(signal.needShare()[SEEING_NEED], 1.0);
-  // And on that card's pattern: signals-1 is heap.
-  CHECK(signal.needPatterns[SEEING_NEED][1] > 0);
-  CHECK_EQ(signal.needPatterns[SEEING_NEED][0], 0.0);
-
-  // What older versions asked after a miss stays in the log and is never read.
-  Event tagged = miss("lc1");
+  Event tagged;
+  tagged.id = "lc1";
+  tagged.click = Click::Red;
+  tagged.date = 100;
   tagged.gaps = {"impl", "edge"};
   tagged.bug = "off-by-one";
   for (double n : buildProfile(resources, {tagged}, clock, clock.day(100)).needs) CHECK_EQ(n, 0.0);
@@ -672,10 +574,10 @@ static void testImportOldTracker() {
   Study days so far: Oct 31 is 1, Nov 4 is 2. Passing the first check of a miss
   on day 2 sets the second 5 to 10 days on, and today is day 3.
   */
-  Json card = call(engine, "{\"cmd\":\"card\",\"id\":\"lc38\",\"now\":\"2026-11-05T10:00\"}");
-  CHECK_EQ(card["card"]["track"].asStr(), string("red"));
-  CHECK_EQ(card["card"]["step"].asInt(), 1);
-  CHECK(card["card"]["dueIn"].asInt() >= 4 && card["card"]["dueIn"].asInt() <= 9);
+  Json shown = call(engine, "{\"cmd\":\"problem\",\"id\":\"lc38\",\"now\":\"2026-11-05T10:00\"}");
+  CHECK_EQ(shown["problem"]["track"].asStr(), string("red"));
+  CHECK_EQ(shown["problem"]["step"].asInt(), 1);
+  CHECK(shown["problem"]["dueIn"].asInt() >= 4 && shown["problem"]["dueIn"].asInt() <= 9);
 }
 
 static void testRuleChangeNeedsNoMigration() {
@@ -684,24 +586,12 @@ static void testRuleChangeNeedsNoMigration() {
   engine.loadResources(tinyResources());
   call(engine, gradeRequest("lc1", "b", "2026-11-02T09:00"));
   call(engine, gradeRequest("lc2", "b", "2026-11-09T09:00"));
-  const int study = call(engine, "{\"cmd\":\"card\",\"id\":\"lc1\",\"now\":\"2026-11-10T09:00\"}")["card"]["dueIn"].asInt();
+  const int study = call(engine, "{\"cmd\":\"problem\",\"id\":\"lc1\",\"now\":\"2026-11-10T09:00\"}")["problem"]["dueIn"].asInt();
   call(engine, "{\"cmd\":\"settings\",\"set\":{\"clock\":\"calendar\"}}");
-  const int calendar = call(engine, "{\"cmd\":\"card\",\"id\":\"lc1\",\"now\":\"2026-11-10T09:00\"}")["card"]["dueIn"].asInt();
+  const int calendar = call(engine, "{\"cmd\":\"problem\",\"id\":\"lc1\",\"now\":\"2026-11-10T09:00\"}")["problem"]["dueIn"].asInt();
   // The same check, with the same extra days: only 2 study days have passed, but 8 calendar days.
   CHECK_EQ(study - calendar, 6);
   CHECK(study >= 8 && study <= 18);
-}
-
-static void testDrillDiff() {
-  Engine engine;
-  engine.loadResources(tinyResources());
-  // Spacing and comments never count.
-  Json same = call(engine, "{\"cmd\":\"diff\",\"typed\":\"int a=1;\",\"reference\":\"int a = 1; // note\"}");
-  CHECK_EQ(same["suggest"].asStr(), string("b"));
-  Json wrong = call(engine, "{\"cmd\":\"diff\",\"typed\":\"int a = 2;\",\"reference\":\"int a = 1;\"}");
-  CHECK(wrong["score"].asNum() < 1);
-  Json empty = call(engine, "{\"cmd\":\"diff\",\"typed\":\"\",\"reference\":\"int a = 1;\"}");
-  CHECK_EQ(empty["suggest"].asStr(), string("r"));
 }
 
 static void testBadInputDoesNotCrash() {
@@ -716,8 +606,8 @@ static void testBadInputDoesNotCrash() {
   CHECK(!engine.loadState("not json"));
   // A log entry with a bad date or grade is dropped, the rest load.
   CHECK(engine.loadState("{\"events\":[{\"id\":\"lc1\",\"g\":\"b\",\"d\":\"bad\"},{\"id\":\"lc2\",\"g\":\"?\",\"d\":\"2026-11-02\"},{\"id\":\"lc3\",\"g\":\"r\",\"d\":\"2026-11-02\"}]}"));
-  Json card = call(engine, "{\"cmd\":\"card\",\"id\":\"lc3\",\"now\":\"2026-11-02\"}");
-  CHECK_EQ(card["card"]["track"].asStr(), string("red"));
+  Json shown = call(engine, "{\"cmd\":\"problem\",\"id\":\"lc3\",\"now\":\"2026-11-02\"}");
+  CHECK_EQ(shown["problem"]["track"].asStr(), string("red"));
   // A question that left the resources stays in the log untouched.
   CHECK(engine.loadState("{\"events\":[{\"id\":\"gone1\",\"g\":\"b\",\"d\":\"2026-11-02\"}]}"));
   call(engine, "{\"cmd\":\"today\",\"now\":\"2026-11-03\"}");
@@ -806,7 +696,6 @@ static void testAttemptIsRefusedWhenItCannotBeCode() {
 
   refused(attemptRequest("lc99999", "x", now), "unknown question");
   refused(attemptRequest("../../etc/passwd", "x", now), "unknown question");
-  refused(attemptRequest("signals-1", "x", now), "is a card");
   refused(attemptRequest("lc1", "", now), "Nothing to save");
   refused(attemptRequest("lc1", " \\n\\t\\r\\n ", now), "Nothing to save");
   refused("{\"cmd\":\"attempt\",\"id\":\"lc1\",\"now\":\"2026-11-06T21:30\"}", "Nothing to save");
@@ -859,7 +748,6 @@ static void testPendingListsGradesWithNoJudgement() {
   Engine engine;
   engine.loadResources(tinyResources());
   call(engine, gradeRequest("lc1", "r", "2026-11-02"));
-  call(engine, gradeRequest("signals-1", "b", "2026-11-02"));  // a card, so not reviewed
   call(engine, gradeRequest("lc2", "b", "2026-11-03"));
   call(engine, gradeRequest("lc1", "b", "2026-11-04"));
   const string before = engine.saveState();
@@ -1201,7 +1089,7 @@ static void testTopicListIsClosed() {
   CHECK_EQ(flaws[2]["slug"].asStr(), string("missing-piece"));
   for (const Json& f : flaws) {
     CHECK(f["slug"].asStr() != "slow-to-write");
-    CHECK(!f.has("drilled_by"));   // a slip is practised on a problem, so the coach is told of no deck
+    CHECK(!f.has("drilled_by"));   // a slip is practised on a problem, so the coach is sent nowhere else
   }
   const vector<Json>& recognised = list["thinking"]["recognised"].items();
   CHECK_EQ(static_cast<int>(recognised.size()), 4);
@@ -1272,7 +1160,7 @@ static void testCoachCanOnlyAddChecks() {
   call(engine, gradeRequest("lc1", "b", "2026-11-20T20:00"));
   const string before = engine.saveState();
   auto track = [&]() {
-    return call(engine, "{\"cmd\":\"card\",\"id\":\"lc1\",\"now\":\"2026-11-21T09:00\"}")["card"]["track"].asStr();
+    return call(engine, "{\"cmd\":\"problem\",\"id\":\"lc1\",\"now\":\"2026-11-21T09:00\"}")["problem"]["track"].asStr();
   };
   CHECK_EQ(track(), string("retired"));
 
@@ -1305,39 +1193,34 @@ static void testCoachCanOnlyAddChecks() {
 
 static void testRandomClicksKeepInvariants() {
   Rng rng(12345);
-  for (const Schedule* schedule : {&CARD_SCHEDULE, &PROBLEM_SCHEDULE}) {
-    for (int run = 0; run < 2000; ++run) {
-      CardState s;
-      int day = 1;
-      int consecutiveBluesOnBlueTrack = 0;
-      const uint64_t seed = rng.next();
-      for (int i = 0; i < 40; ++i) {
-        day += rng.below(4);
-        const Click click = static_cast<Click>(rng.below(3));
-        const CardState before = s;
-        s = applyClick(s, click, day, *schedule, seed);
-        CHECK(s.track != Track::New);
-        if (s.track == Track::Retired) {
-          CHECK_EQ(s.due, 0);
-          CHECK(!isDue(s, 1000000));
-        } else {
-          CHECK(s.step >= 0 && s.step < checkCount(*schedule, s.track));
-          // The gap always runs from the day the click really happened, extra days and all.
-          const Gap gap = checkGap(*schedule, s.track, s.step);
-          CHECK(s.due >= day + gap.base && s.due <= day + gap.base + gap.spread);
-        }
-        // Only a Blue on the last check of a track ever retires anything.
-        if (s.track == Track::Retired && before.track != Track::Retired) {
-          CHECK(click == Click::Blue);
-          CHECK_EQ(before.step, checkCount(*schedule, before.track) - 1);
-          // A card retires only from Blue, never skipping its two checks.
-          if (schedule->blueAfterLast) CHECK(before.track == Track::Blue);
-        }
-        if (schedule->blueAfterLast) {
-          consecutiveBluesOnBlueTrack = s.track == Track::Blue && before.track == Track::Blue ? consecutiveBluesOnBlueTrack + 1 : 0;
-          CHECK(consecutiveBluesOnBlueTrack < 2);
-        }
+  const Schedule& schedule = PROBLEM_SCHEDULE;
+  for (int run = 0; run < 2000; ++run) {
+    ProblemState s;
+    int day = 1;
+    const uint64_t seed = rng.next();
+    for (int i = 0; i < 40; ++i) {
+      day += rng.below(4);
+      const Click click = static_cast<Click>(rng.below(3));
+      const ProblemState before = s;
+      s = applyClick(s, click, day, schedule, seed);
+      CHECK(s.track != Track::New);
+      CHECK_EQ(s.attempts, i + 1);
+      if (s.track == Track::Retired) {
+        CHECK_EQ(s.due, 0);
+        CHECK(!isDue(s, 1000000));
+      } else {
+        CHECK(s.step >= 0 && s.step < checkCount(schedule, s.track));
+        // The gap always runs from the day the click really happened, extra days and all.
+        const Gap gap = checkGap(schedule, s.track, s.step);
+        CHECK(s.due >= day + gap.base && s.due <= day + gap.base + gap.spread);
       }
+      // Only a Blue on the last check of a track ever retires anything.
+      if (s.track == Track::Retired && before.track != Track::Retired) {
+        CHECK(click == Click::Blue);
+        CHECK_EQ(before.step, checkCount(schedule, before.track) - 1);
+      }
+      // Gone stays gone on a clean solve, and only then.
+      if (before.track == Track::Retired) CHECK_EQ(s.track == Track::Retired, click == Click::Blue);
     }
   }
 }
@@ -1350,8 +1233,8 @@ static void testRandomSessionsKeepInvariants() {
     Engine engine;
     engine.loadResources(tinyResources());
     const int cap = 2 + rng.below(4);
-    engine.loadState("{\"settings\":{\"codeCap\":" + to_string(cap) + ",\"codeNew\":1,\"cardCap\":" +
-                     to_string(cap) + ",\"cardNew\":1}}");
+    engine.loadState("{\"settings\":{\"codeCap\":" + to_string(cap) + ",\"codeNew\":1}}");
+    workInCode(engine);
     int date = parseDate("2026-11-02");
     set<string> pulled;   // every problem a pull added
     for (int step = 0; step < 90; ++step) {
@@ -1366,7 +1249,6 @@ static void testRandomSessionsKeepInvariants() {
         waitingPulls += pulled.count(item["id"].asStr()) && item["track"].asStr() == "new";
       }
       CHECK(static_cast<int>(day["code"]["items"].size()) <= cap + waitingPulls);
-      CHECK(static_cast<int>(day["cards"]["items"].size()) <= cap);
 
       // Nothing appears twice, and nothing retired is ever queued.
       set<string> seen;
@@ -1375,12 +1257,10 @@ static void testRandomSessionsKeepInvariants() {
         CHECK(item["track"].asStr() != "retired");
       }
 
-      for (const char* lane : {"code", "cards"}) {
-        for (const Json& item : day[lane]["items"].items()) {
-          if (rng.below(3) == 0) continue;  // leave some undone, so they roll over
-          const char* grade = rng.below(2) ? "b" : rng.below(2) ? "y" : "r";
-          engine.call(gradeRequest(item["id"].asStr(), grade, now.c_str()));
-        }
+      for (const Json& item : day["code"]["items"].items()) {
+        if (rng.below(3) == 0) continue;  // leave some undone, so they roll over
+        const char* grade = rng.below(2) ? "b" : rng.below(2) ? "y" : "r";
+        engine.call(gradeRequest(item["id"].asStr(), grade, now.c_str()));
       }
       if (rng.below(4) == 0) engine.call("{\"cmd\":\"undo\"}");
       if (rng.below(6) == 0) {
@@ -1405,14 +1285,15 @@ static void testRandomSessionsKeepInvariants() {
   }
 }
 
-static void testEveryDueCardGetsServedEventually() {
+static void testEveryDueProblemGetsServedEventually() {
   /*
-  Bounded means delayed, never dropped: fail 30 cards at once, then only ever
+  Bounded means delayed, never dropped: fail 30 problems at once, then only ever
   serve what the queue offers, passing everything, and they must all advance.
   */
   Engine engine;
   engine.loadResources(tinyResources());
-  engine.loadState("{\"settings\":{\"codeCap\":3,\"codeNew\":0,\"cardCap\":1,\"cardNew\":0}}");
+  engine.loadState("{\"settings\":{\"codeCap\":3,\"codeNew\":0}}");
+  workInCode(engine);
   int date = parseDate("2026-11-02");
   for (int i = 1; i <= 30; ++i) call(engine, gradeRequest("lc" + to_string(i), "r", nowOn(date).c_str()));
 
@@ -1445,6 +1326,7 @@ static Json onePick(Engine& engine, const char* now, int roll) {
 static void testNewPatternsTakeThreeInFive() {
   Engine engine;
   engine.loadResources(tinyResources());
+  workInCode(engine);
   // Nothing tried, so nothing to pull from: four picks, four patterns, each a first meeting.
   const Json picks = call(engine, "{\"cmd\":\"recommend\",\"now\":\"2026-11-02T09:00\",\"n\":4}");
   set<string> patterns;
@@ -1489,8 +1371,8 @@ static void testAWaitingProblemHoldsItsPlace() {
   auto heapPicks = [](bool waiting, const char* gradeIt) {
     Engine engine;
     engine.loadResources(tinyResources());
-    const string plan = waiting ? R"(,"plan":{"date":"2026-11-03","pulls":0,"code":[{"id":"lc5","slot":"practice","why":"x"}],"cards":[]})" : "";
-    CHECK(engine.loadState(R"({"v":2,"settings":{},"events":[{"id":"lc1","g":"r","d":"2026-11-02"},{"id":"lc2","g":"r","d":"2026-11-02"},
+    const string plan = waiting ? R"(,"plan":{"code":{"date":"2026-11-03","pulls":0,"items":[{"id":"lc5","slot":"practice","why":"x"}]}})" : "";
+    CHECK(engine.loadState(R"({"v":3,"settings":{"section":"code"},"events":[{"id":"lc1","g":"r","d":"2026-11-02"},{"id":"lc2","g":"r","d":"2026-11-02"},
       {"id":"lc3","g":"r","d":"2026-11-02"},{"id":"lc4","g":"r","d":"2026-11-02"}])" + plan + "}"));
     if (gradeIt) call(engine, gradeRequest("lc5", gradeIt, "2026-11-03T09:00"));
     int heap = 0;
@@ -1505,6 +1387,16 @@ static void testAWaitingProblemHoldsItsPlace() {
   CHECK(heapPicks(true, "b") * 2 < before);
 }
 
+/*
+Study days pass only when something is graded. This adds lc99, which has no
+pattern and no rating: grading it marks the day and tells the app nothing else.
+*/
+static string withDayMarker(string resources) {
+  const string needle = "\"problems\":[";
+  resources.insert(resources.find(needle) + needle.size(), "{\"n\":99,\"t\":\"Day marker\",\"d\":2,\"r\":0,\"f\":0,\"p\":[]},");
+  return resources;
+}
+
 // Twelve patterns of three problems each, all asked alike: lc1 to lc3 are the first pattern, and so on.
 static string twelvePatterns() {
   string patterns, problems;
@@ -1516,7 +1408,7 @@ static string twelvePatterns() {
                   "\",\"d\":2,\"r\":1700,\"f\":50,\"p\":[" + to_string(p) + "]}";
     }
   }
-  return "{\"patterns\":[" + patterns + "],\"tags\":[],\"companies\":[],\"decks\":[],\"cards\":[],\"problems\":[" + problems + "]}";
+  return "{\"patterns\":[" + patterns + "],\"tags\":[],\"companies\":[],\"problems\":[" + problems + "]}";
 }
 
 static void testAskingForMoreNeverRepeatsANewPattern() {
@@ -1526,6 +1418,7 @@ static void testAskingForMoreNeverRepeatsANewPattern() {
   */
   Engine engine;
   engine.loadResources(twelvePatterns());
+  workInCode(engine);
   Json day = call(engine, "{\"cmd\":\"today\",\"now\":\"2026-11-02T09:00\"}");
   for (int pull = 0; pull < 10; ++pull) {
     day = call(engine, "{\"cmd\":\"more\",\"now\":\"2026-11-02T10:00\",\"lane\":\"code\",\"n\":1}");
@@ -1546,6 +1439,7 @@ static void testAskingForMoreNeverRepeatsANewPattern() {
   // The dry run sees the queue too: nothing it shows is a pattern already waiting as new.
   Engine dry;
   dry.loadResources(twelvePatterns());
+  workInCode(dry);
   const auto waiting = laneIds(call(dry, "{\"cmd\":\"today\",\"now\":\"2026-11-02T09:00\"}"), "code");
   set<int> taken;
   for (const string& id : waiting) taken.insert((atoi(id.c_str() + 2) - 1) / 3);
@@ -1563,6 +1457,7 @@ static void testPullsKeepTheSpacing() {
   */
   Engine engine;
   engine.loadResources(tinyResources());
+  workInCode(engine);
   call(engine, gradeRequest("lc4", "r", "2026-11-02T09:00"));   // two-pointers
   Json day = call(engine, "{\"cmd\":\"today\",\"now\":\"2026-11-02T10:00\"}");
   for (int pull = 0; pull < 2; ++pull) {
@@ -1579,6 +1474,7 @@ static void testPullsKeepTheSpacing() {
 static void testNewTopicsKeepComing() {
   Engine engine;
   engine.loadResources(tinyResources());
+  workInCode(engine);
   for (const char* id : {"lc1", "lc2", "lc3", "lc4"}) call(engine, gradeRequest(id, "b", "2026-11-02T09:00"));
   /*
   Every pattern tried, so the pull decides, except that one pick in
@@ -1617,14 +1513,13 @@ static void testSolvedProblemsStepBackAndMissesDoNot() {
   // Every pattern tried once; heap has `moreHeap` further first tries. All of them graded `grade`, on day one.
   auto heapPicks = [](const char* grade, int moreHeap, int idleDays) {
     Engine engine;
-    engine.loadResources(tinyResources());
+    engine.loadResources(withDayMarker(tinyResources()));
+    workInCode(engine);
     for (const char* id : {"lc1", "lc2", "lc3", "lc4"}) call(engine, gradeRequest(id, grade, "2026-11-02T09:00"));
     for (int k = 1; k <= moreHeap; ++k) call(engine, gradeRequest("lc" + to_string(1 + 4 * k), grade, "2026-11-02T09:00"));
-    // Study days pass only when something is graded, so a card a day moves the clock on.
+    // Study days pass only when something is graded, so the day marker moves the clock on.
     int date = parseDate("2026-11-03");
-    for (int d = 0; d < idleDays; ++d, ++date) {
-      call(engine, gradeRequest("signals-" + to_string(d + 1), "b", nowOn(date).c_str()));
-    }
+    for (int d = 0; d < idleDays; ++d, ++date) call(engine, gradeRequest("lc99", "b", nowOn(date).c_str()));
     int heap = 0;
     for (int roll = 0; roll < 400; ++roll) {
       const Json pick = onePick(engine, nowOn(date).c_str(), roll);
@@ -1661,10 +1556,9 @@ static int missHeapAndSolveTrie(Engine& engine) {
     problems += "{\"n\":" + to_string(10 + n) + ",\"t\":\"Trie\",\"d\":3,\"r\":2300,\"f\":50,\"p\":[1]},";
   }
   const string json = "{\"patterns\":[{\"slug\":\"heap\",\"name\":\"Heap\"},{\"slug\":\"trie\",\"name\":\"Trie\"}],"
-                      "\"tags\":[],\"companies\":[],\"decks\":[{\"slug\":\"os\",\"title\":\"Operating systems\"}],"
-                      "\"cards\":[{\"id\":\"os-1\",\"type\":\"flash\",\"deck\":\"os\",\"q\":\"Q\",\"a\":\"A\",\"patterns\":[],\"level\":1}],"
-                      "\"problems\":[" + problems.substr(0, problems.size() - 1) + "]}";
-  engine.loadResources(json);
+                      "\"tags\":[],\"companies\":[],\"problems\":[" + problems.substr(0, problems.size() - 1) + "]}";
+  engine.loadResources(withDayMarker(json));
+  workInCode(engine);
   for (int n = 1; n <= 5; ++n) {
     call(engine, gradeRequest("lc" + to_string(n), "r", "2026-11-02T09:00"));
     call(engine, gradeRequest("lc" + to_string(10 + n), "b", "2026-11-02T09:00"));
@@ -1673,7 +1567,7 @@ static int missHeapAndSolveTrie(Engine& engine) {
   loadJudgements(engine, "{\"problem\":\"lc1\",\"date\":\"2026-11-02\",\"model_grade\":\"r\",\"recognised\":\"yes\","
                          "\"key_step\":\"own\",\"flaws\":[\"off-by-one\"],\"had_code\":true}\n");
   int date = parseDate("2026-11-03");
-  for (int d = 0; d < 8; ++d, ++date) call(engine, gradeRequest("os-1", "b", nowOn(date).c_str()));
+  for (int d = 0; d < 8; ++d, ++date) call(engine, gradeRequest("lc99", "b", nowOn(date).c_str()));
   return date;
 }
 
@@ -1710,6 +1604,7 @@ static void testStandingShowsWhatThePickerRunsOn() {
   // Nothing graded: no ratings, nothing to pull from, and every pattern new, the most asked first.
   Engine fresh;
   fresh.loadResources(tinyResources());
+  workInCode(fresh);
   Json s = standing(fresh, "2026-11-02T09:00");
   CHECK_EQ(s["rating"]["tries"].asInt(), 0);
   CHECK(s["pull"].items().empty());
@@ -1771,8 +1666,8 @@ static void testStandingShowsWhatThePickerRunsOn() {
   auto withHeapWaiting = [&](bool waiting) {
     Engine held;
     held.loadResources(tinyResources());
-    const string plan = waiting ? R"(,"plan":{"date":"2026-11-03","pulls":0,"code":[{"id":"lc5","slot":"practice","why":"x"}],"cards":[]})" : "";
-    CHECK(held.loadState(R"({"v":2,"settings":{},"events":[{"id":"lc1","g":"r","d":"2026-11-02"},{"id":"lc2","g":"r","d":"2026-11-02"},
+    const string plan = waiting ? R"(,"plan":{"code":{"date":"2026-11-03","pulls":0,"items":[{"id":"lc5","slot":"practice","why":"x"}]}})" : "";
+    CHECK(held.loadState(R"({"v":3,"settings":{"section":"code"},"events":[{"id":"lc1","g":"r","d":"2026-11-02"},{"id":"lc2","g":"r","d":"2026-11-02"},
       {"id":"lc3","g":"r","d":"2026-11-02"},{"id":"lc4","g":"r","d":"2026-11-02"}])" + plan + "}"));
     return standing(held, "2026-11-03T10:00");
   };
@@ -1787,6 +1682,7 @@ static void testStandingShowsWhatThePickerRunsOn() {
 static void testTargetCompanyNarrowsThePicks() {
   Engine engine;
   engine.loadResources(tinyResources(6));   // lc1 to lc6 are asked at Google
+  workInCode(engine);
   call(engine, "{\"cmd\":\"settings\",\"set\":{\"company\":\"google\"}}");
   auto picked = [&] {
     set<string> ids;
@@ -1838,21 +1734,6 @@ static void testSlipsNeverCountAgainstThePattern() {
   CHECK(judged["notes"].items()[0]["text"].asStr().find("Off by one, or wrong bounds, in 1 of 2 judged attempts") != string::npos);
 }
 
-static void testSlipsDoNotChooseCards() {
-  // A blank on heap, judged: recognised no. That is a need, and no card follows it: a slip is practised on a problem.
-  Engine engine;
-  engine.loadResources(tinyResources());
-  call(engine, "{\"cmd\":\"settings\",\"set\":{\"decksOff\":[]}}");   // the tiny deck drills coding, so it starts off
-  call(engine, gradeRequest("lc1", "r", "2026-11-02T09:00"));
-  loadJudgements(engine, "{\"problem\":\"lc1\",\"date\":\"2026-11-02\",\"recognised\":\"no\",\"key_step\":\"missed\",\"had_code\":true}\n");
-  const Json cards = call(engine, "{\"cmd\":\"recommend\",\"lane\":\"cards\",\"now\":\"2026-11-03T09:00\",\"n\":6}");
-  CHECK_EQ(static_cast<int>(cards["rows"].size()), 6);
-  for (const Json& row : cards["rows"].items()) {
-    CHECK(row["why"].asStr().find("Drills:") == string::npos);
-    CHECK(row["why"].asStr().find("of what your attempts show") == string::npos);
-  }
-}
-
 static int flawAt(const char* slug) {
   for (int f = 0; f < FLAW_COUNT; ++f) {
     if (string(FLAWS[f].slug) == slug) return f;
@@ -1862,7 +1743,7 @@ static int flawAt(const char* slug) {
 
 static void testNeedsLandWhereTheyShowedUp() {
   Resources resources;
-  CHECK(resources.load(tinyResources(), nullptr) == 80);
+  CHECK(resources.load(tinyResources(), nullptr) == 40);
   Clock clock;
   clock.markActive(100);
   const int heap = 1, trie = 2, greedy = 3;   // the tiny resources: two-pointers, heap, trie, greedy
@@ -1893,7 +1774,7 @@ static void testNeedsLandWhereTheyShowedUp() {
   CHECK_EQ(p.needs[KEY_STEP_NEED], 0.5);   // saw the pattern, needed a hint for the key step
   CHECK_EQ(p.needs[SEEING_NEED], 0.0);
 
-  // A wrong pick drills the pattern it was and the one they went for, and has no key step to miss.
+  // A wrong pick counts on the pattern it was and on the one they went for, and has no key step to miss.
   Judged wrongPick;
   wrongPick.hadCode = true;
   wrongPick.recognised = 0.0;
@@ -1995,6 +1876,7 @@ static void testTheCurveSpacesExploringPicks() {
   // Two patterns met (two-pointers, trie), two never tried (heap, greedy), halfway to the interview: 35%.
   Engine engine;
   engine.loadResources(tinyResources());
+  workInCode(engine);
   call(engine, gradeRequest("lc4", "b", "2026-11-02T09:00"));
   call(engine, gradeRequest("lc2", "b", "2026-11-02T09:00"));
   call(engine, "{\"cmd\":\"settings\",\"set\":{\"interviewDate\":\"2026-12-02\"}}");
@@ -2021,7 +1903,7 @@ static void testTheCurveSpacesExploringPicks() {
 
 // Heap: two Easy, three Medium (lc3 is done first), one Hard, all asked alike.
 static const char* const LADDER_JSON =
-    "{\"patterns\":[{\"slug\":\"heap\",\"name\":\"Heap\"}],\"tags\":[],\"companies\":[],\"decks\":[],\"cards\":[],"
+    "{\"patterns\":[{\"slug\":\"heap\",\"name\":\"Heap\"}],\"tags\":[],\"companies\":[],"
     "\"problems\":[{\"n\":1,\"t\":\"Easy one\",\"d\":1,\"r\":1100,\"f\":50,\"p\":[0]},"
     "{\"n\":2,\"t\":\"Easy two\",\"d\":1,\"r\":1200,\"f\":50,\"p\":[0]},"
     "{\"n\":3,\"t\":\"Done one\",\"d\":2,\"r\":1700,\"f\":50,\"p\":[0]},"
@@ -2046,6 +1928,7 @@ static void testZeroClueStartsOver() {
   const char* const ownStep = "\"recognised\":\"yes\",\"key_step\":\"own\"";
   Engine engine;
   engine.loadResources(LADDER_JSON);
+  workInCode(engine);
   call(engine, gradeRequest("lc3", "r", "2026-11-02T09:00"));
   string log = judgedLine("lc3", "2026-11-02", noClue);
   loadJudgements(engine, log);
@@ -2071,6 +1954,7 @@ static void testZeroClueStartsOver() {
   // Seeing the pattern but missing the step is not zero clue.
   Engine seen;
   seen.loadResources(LADDER_JSON);
+  workInCode(seen);
   call(seen, gradeRequest("lc3", "r", "2026-11-02T09:00"));
   loadJudgements(seen, judgedLine("lc3", "2026-11-02", "\"recognised\":\"yes\",\"key_step\":\"missed\""));
   picksOver(seen, "2026-11-03T09:00", &why);
@@ -2087,10 +1971,11 @@ static void testOverTheTimeBoxAimsEasier() {
       "{\"n\":4,\"t\":\"Done two\",\"d\":2,\"r\":1700,\"f\":50,\"p\":[0]},"
       "{\"n\":5,\"t\":\"Done three\",\"d\":2,\"r\":1700,\"f\":50,\"p\":[0]}";
   const string json = "{\"patterns\":[{\"slug\":\"heap\",\"name\":\"Heap\"}],\"tags\":[],\"companies\":[],"
-                      "\"decks\":[],\"cards\":[],\"problems\":[" + heapProblems + "]}";
+                      "\"problems\":[" + heapProblems + "]}";
   auto easyPicks = [&](int secs, const char* flaws, string* why) {
     Engine engine;
     engine.loadResources(json);
+    workInCode(engine);
     string log;
     for (const char* id : {"lc3", "lc4", "lc5"}) {
       call(engine, string("{\"cmd\":\"grade\",\"id\":\"") + id + "\",\"grade\":\"b\",\"now\":\"2026-11-02T09:00\",\"secs\":" +
@@ -2121,9 +2006,10 @@ static void testOverTheTimeBoxAimsEasier() {
   // Only where it happened: trie was never slow, so its problems aim as usual.
   Engine mixed;
   mixed.loadResources("{\"patterns\":[{\"slug\":\"heap\",\"name\":\"Heap\"},{\"slug\":\"trie\",\"name\":\"Trie\"}],"
-                      "\"tags\":[],\"companies\":[],\"decks\":[],\"cards\":[],\"problems\":[" + heapProblems +
+                      "\"tags\":[],\"companies\":[],\"problems\":[" + heapProblems +
                       ",{\"n\":6,\"t\":\"Trie easy\",\"d\":1,\"r\":1100,\"f\":50,\"p\":[1]},"
                       "{\"n\":7,\"t\":\"Trie hard\",\"d\":3,\"r\":2300,\"f\":50,\"p\":[1]}]}");
+  workInCode(mixed);
   int triePicks = 0;
   for (const char* id : {"lc3", "lc4", "lc5"}) {
     call(mixed, string("{\"cmd\":\"grade\",\"id\":\"") + id + "\",\"grade\":\"b\",\"now\":\"2026-11-02T09:00\",\"secs\":" +
@@ -2141,6 +2027,7 @@ static void testOverTheTimeBoxAimsEasier() {
   // the Hard at 2300 stays rare.
   Engine fresh;
   fresh.loadResources(json);
+  workInCode(fresh);
   int hard = 0;
   for (int roll = 0; roll < 400; ++roll) hard += onePick(fresh, "2026-11-02T09:00", roll)["id"].asStr() == "lc2";
   CHECK(hard < 40);
@@ -2170,7 +2057,7 @@ static void testRatingFromFirstTries() {
   // Heap and trie at several ratings; greedy never tried.
   const string json =
       "{\"patterns\":[{\"slug\":\"heap\",\"name\":\"Heap\"},{\"slug\":\"trie\",\"name\":\"Trie\"},"
-      "{\"slug\":\"greedy\",\"name\":\"Greedy\"}],\"tags\":[],\"companies\":[],\"decks\":[],\"cards\":[],"
+      "{\"slug\":\"greedy\",\"name\":\"Greedy\"}],\"tags\":[],\"companies\":[],"
       "\"problems\":[{\"n\":1,\"t\":\"H1\",\"d\":2,\"r\":1600,\"f\":50,\"p\":[0]},"
       "{\"n\":2,\"t\":\"H2\",\"d\":2,\"r\":1800,\"f\":50,\"p\":[0]},"
       "{\"n\":4,\"t\":\"T1\",\"d\":2,\"r\":1600,\"f\":50,\"p\":[1]},"
@@ -2244,12 +2131,13 @@ static void testOnlyTheMainPatternCounts() {
   // lc1 is mainly heap, with trie on the side. Missing it says something about heap alone.
   const string json =
       "{\"patterns\":[{\"slug\":\"heap\",\"name\":\"Heap\"},{\"slug\":\"trie\",\"name\":\"Trie\"}],"
-      "\"tags\":[],\"companies\":[],\"decks\":[],\"cards\":[],"
+      "\"tags\":[],\"companies\":[],"
       "\"problems\":[{\"n\":1,\"t\":\"Both\",\"d\":2,\"r\":1700,\"f\":50,\"p\":[0,1]},"
       "{\"n\":2,\"t\":\"Heap\",\"d\":2,\"r\":1700,\"f\":50,\"p\":[0]},"
       "{\"n\":3,\"t\":\"Trie\",\"d\":2,\"r\":1700,\"f\":50,\"p\":[1]}]}";
   Engine engine;
   engine.loadResources(json);
+  workInCode(engine);
   call(engine, gradeRequest("lc1", "r", "2026-11-02T09:00"));
   const Json seen = insights(engine, "2026-11-03T09:00");
   // The side pattern has a thinking score from it, and that is all: its ratings sit at your overall ones.
@@ -2297,34 +2185,11 @@ static void testALevelSitsAtWhatAPickCanReach() {
   Engine engine;
   engine.loadResources("{\"patterns\":[{\"slug\":\"heap\",\"name\":\"Heap\"}],"
                        "\"topics\":[{\"slug\":\"heap/top-k\",\"name\":\"Top k\",\"signal\":\"\",\"pattern\":0}],"
-                       "\"tags\":[],\"companies\":[],\"decks\":[],\"cards\":[],\"problems\":[" + problems + "]}");
+                       "\"tags\":[],\"companies\":[],\"problems\":[" + problems + "]}");
+  workInCode(engine);
   int medium = 0;
   for (int roll = 0; roll < 400; ++roll) medium += onePick(engine, "2026-11-02T09:00", roll)["id"].asStr() == "lc1";
   CHECK(medium > 290);   // by the middle of all ten Mediums, 1100, it would be about 180
-}
-
-static void testCodingDecksStartSwitchedOff() {
-  // The tiny resources have one deck, signals, and it drills coding: nothing from it reaches the queue.
-  Engine engine;
-  engine.loadResources(tinyResources());
-  auto cards = [](Engine& e) { return laneIds(call(e, "{\"cmd\":\"today\",\"now\":\"2026-11-02T09:00\"}"), "cards"); };
-  CHECK(cards(engine).empty());
-  // Switched on in settings, it joins like any other deck.
-  call(engine, "{\"cmd\":\"settings\",\"set\":{\"decksOff\":[]}}");
-  CHECK(!cards(engine).empty());
-
-  // A progress file from before version 2 has the coding decks switched off, and a card of theirs that was waiting makes way.
-  Engine old;
-  old.loadResources(tinyResources());
-  CHECK(old.loadState(R"({"v":1,"settings":{"decksOff":[]},"plan":{"date":"2026-11-02","pulls":0,"code":[],
-    "cards":[{"id":"signals-1","slot":"weak","why":"x"}]}})"));
-  CHECK(cards(old).empty());
-  // That happens once. Saved again the file is version 2, and what you switch on stays on.
-  call(old, "{\"cmd\":\"settings\",\"set\":{\"decksOff\":[]}}");
-  Engine again;
-  again.loadResources(tinyResources());
-  CHECK(again.loadState(old.saveState()));
-  CHECK(!cards(again).empty());
 }
 
 static void testLevelFirstIgnoresHowManyProblems() {
@@ -2335,7 +2200,8 @@ static void testLevelFirstIgnoresHowManyProblems() {
   }
   Engine engine;
   engine.loadResources("{\"patterns\":[{\"slug\":\"heap\",\"name\":\"Heap\"}],\"tags\":[],\"companies\":[],"
-                       "\"decks\":[],\"cards\":[],\"problems\":[" + problems + "]}");
+                       "\"problems\":[" + problems + "]}");
+  workInCode(engine);
   int medium = 0;
   for (int roll = 0; roll < 400; ++roll) medium += onePick(engine, "2026-11-02T09:00", roll)["id"].asStr() == "lc1";
   CHECK(medium > 340);   // weighing each problem alone, the twenty Hards would take most picks
@@ -2347,13 +2213,14 @@ static void testSubpatternBeforeProblem() {
       "{\"patterns\":[{\"slug\":\"heap\",\"name\":\"Heap\"}],"
       "\"topics\":[{\"slug\":\"heap/top-k\",\"name\":\"Top k\",\"signal\":\"\",\"pattern\":0},"
       "{\"slug\":\"heap/two-heaps\",\"name\":\"Two heaps\",\"signal\":\"\",\"pattern\":0}],"
-      "\"tags\":[],\"companies\":[],\"decks\":[],\"cards\":[],"
+      "\"tags\":[],\"companies\":[],"
       "\"problems\":[{\"n\":1,\"t\":\"Top one\",\"d\":2,\"r\":1700,\"f\":50,\"p\":[0],\"u\":[0]},"
       "{\"n\":2,\"t\":\"Two one\",\"d\":2,\"r\":1700,\"f\":50,\"p\":[0],\"u\":[1]},"
       "{\"n\":3,\"t\":\"Plain one\",\"d\":2,\"r\":1700,\"f\":90,\"p\":[0]},"
       "{\"n\":4,\"t\":\"Top done\",\"d\":2,\"r\":1700,\"f\":0,\"p\":[0],\"u\":[0]}]}";
   Engine engine;
   engine.loadResources(json);
+  workInCode(engine);
   // An interview date already past keeps exploring at its floor, so these picks come from the pull.
   call(engine, "{\"cmd\":\"settings\",\"set\":{\"interviewDate\":\"2026-11-01\"}}");
   call(engine, gradeRequest("lc4", "b", "2026-11-02T09:00"));
@@ -2378,22 +2245,1337 @@ static void testSubpatternBeforeProblem() {
   CHECK_EQ(onePick(engine, "2026-11-04T09:00", 0)["id"].asStr(), string("lc3"));
 }
 
+// ── The two sections ──────────────────────────────────────────────────────
+
+/*
+Both sections, over heap, trie and concurrency, a pattern the picker never
+draws from. The Top Interview 150 is ten problems here, lc1 to lc10, and the
+list's own order runs the other way, lc10 first. Of those lc7 has no pattern,
+lc8 is Premium and lc9 is a concurrency problem. lc11 to lc30 are the other
+problems, lc13 and lc14 of them Premium. Google asks lc1, lc2 and lc11 to
+lc16, and nothing else.
+*/
+static const int LIST_SIZE = 10;
+
+static string twoSections() {
+  string problems;
+  for (int n = 1; n <= 30; ++n) {
+    string fields = n == 7 ? ",\"p\":[]" : n == 9 ? ",\"p\":[2]" : ",\"p\":[" + to_string(n % 2) + "]";
+    if (n <= LIST_SIZE) fields += ",\"i\":" + to_string(LIST_SIZE + 1 - n);
+    if (n == 8 || n == 13 || n == 14) fields += ",\"x\":1";
+    if (n <= 2 || (n >= 11 && n <= 16)) fields += ",\"c\":[[0,80]]";
+    problems += string(n > 1 ? "," : "") + "{\"n\":" + to_string(n) + ",\"t\":\"Problem " + to_string(n) +
+                "\",\"s\":\"p" + to_string(n) + "\",\"d\":2,\"r\":1700,\"f\":50" + fields + "}";
+  }
+  return "{\"patterns\":[{\"slug\":\"heap\",\"name\":\"Heap\"},{\"slug\":\"trie\",\"name\":\"Trie\"},"
+         "{\"slug\":\"concurrency\",\"name\":\"Concurrency\",\"algo\":false}],"
+         "\"tags\":[],\"companies\":[{\"slug\":\"google\",\"name\":\"Google\"}],\"problems\":[" + problems + "]}";
+}
+
+static bool onTheList(const string& id) { return atoi(id.c_str() + 2) <= LIST_SIZE; }
+
+static bool holds(const vector<string>& ids, const string& id) { return find(ids.begin(), ids.end(), id) != ids.end(); }
+
+static Json todayAt(Engine& engine, const string& now) {
+  return call(engine, "{\"cmd\":\"today\",\"now\":\"" + now + "\"}");
+}
+
+static Json problemAt(Engine& engine, const string& id, const string& now) {
+  return call(engine, "{\"cmd\":\"problem\",\"id\":\"" + id + "\",\"now\":\"" + now + "\"}")["problem"];
+}
+
+// With no section named, the one you are working in.
+static string moreRequest(const string& now, int n, const char* section = nullptr) {
+  return "{\"cmd\":\"more\",\"now\":\"" + now + "\",\"n\":" + to_string(n) +
+         (section ? string(",\"lane\":\"") + section + "\"" : string()) + "}";
+}
+
+static string hideRequest(const string& id, const string& now) {
+  return "{\"cmd\":\"hide\",\"id\":\"" + id + "\",\"now\":\"" + now + "\"}";
+}
+
+static string resetRequest(const string& now) { return "{\"cmd\":\"top150-reset\",\"now\":\"" + now + "\"}"; }
+
+// A section's queue as the progress file holds it: its date, its pulls and its items.
+static Json savedQueue(Engine& engine, const char* section) {
+  return Json::parse(engine.saveState())["plan"][section];
+}
+
+// Every new problem a section could hand out now, in the order the dry run gives them.
+static vector<string> wouldPick(Engine& engine, const char* section, const string& now) {
+  const Json picks = call(engine, string("{\"cmd\":\"recommend\",\"lane\":\"") + section + "\",\"now\":\"" + now + "\",\"n\":50}");
+  vector<string> ids;
+  for (const Json& row : picks["rows"].items()) ids.push_back(row["id"].asStr());
+  return ids;
+}
+
+static void testAProblemBelongsToOneSection() {
+  Engine engine;
+  CHECK(engine.loadResources(twoSections()) == 30);
+  const char* now = "2026-11-02T09:00";
+
+  // On the list: the Top Interview 150. Anything else: the other section. Only a list problem says whether it is gone over.
+  for (int n = 1; n <= 30; ++n) {
+    const Json view = problemAt(engine, "lc" + to_string(n), now);
+    CHECK_EQ(view["section"].asStr(), string(n <= LIST_SIZE ? SECTION_TOP150 : SECTION_CODE));
+    CHECK_EQ(view.has("goneOver"), n <= LIST_SIZE);
+  }
+  auto library = [&](const string& filter) {
+    return call(engine, string("{\"cmd\":\"library\",\"now\":\"") + now + "\"" + filter + "}");
+  };
+  CHECK_EQ(library("")["total"].asInt(), 30);
+  CHECK_EQ(library(",\"section\":\"code\"")["total"].asInt(), 20);
+  const Json listed = library(",\"section\":\"top150\"");
+  CHECK_EQ(listed["total"].asInt(), LIST_SIZE);
+  for (const Json& row : listed["rows"].items()) CHECK(onTheList(row["id"].asStr()));
+
+  /*
+  Everything each section can hand out. The list gives every problem of it and no other: the
+  Premium one, and the two the picker can't reach by a pattern, which come last and in the list's
+  own order. The other section gives none of the list's.
+  */
+  const vector<string> list = wouldPick(engine, SECTION_TOP150, now);
+  CHECK_EQ(static_cast<int>(list.size()), LIST_SIZE);
+  CHECK_EQ(static_cast<int>(set<string>(list.begin(), list.end()).size()), LIST_SIZE);
+  for (const string& id : list) CHECK(onTheList(id));
+  CHECK(list.size() == 10 && list[8] == "lc9" && list[9] == "lc7");
+  const vector<string> others = wouldPick(engine, SECTION_CODE, now);
+  CHECK_EQ(static_cast<int>(others.size()), 18);   // all twenty but the two Premium ones
+  for (const string& id : others) CHECK(!onTheList(id));
+
+  // The same through the queues. Pull everything each section has: no problem is ever in both.
+  Json day = call(engine, moreRequest(now, 50));
+  CHECK_EQ(day["section"].asStr(), string(SECTION_TOP150));
+  const vector<string> fromList = laneIds(day, SECTION_TOP150);
+  CHECK_EQ(static_cast<int>(fromList.size()), LIST_SIZE);
+  for (const Json& item : day["top150"]["items"].items()) {
+    CHECK_EQ(item["section"].asStr(), string(SECTION_TOP150));
+    CHECK(onTheList(item["id"].asStr()));
+  }
+  chooseSection(engine, SECTION_CODE);
+  day = call(engine, moreRequest(now, 50));
+  CHECK_EQ(static_cast<int>(day["code"]["items"].size()), 18);
+  for (const Json& item : day["code"]["items"].items()) {
+    CHECK_EQ(item["section"].asStr(), string(SECTION_CODE));
+    CHECK(!item.has("goneOver"));
+    CHECK(!holds(fromList, item["id"].asStr()));
+  }
+}
+
+static void testOnlyTheChosenSectionMoves() {
+  Engine engine;
+  engine.loadResources(twoSections());
+  // The calendar clock, so a check falls due while its section is left alone.
+  CHECK(engine.loadState("{\"settings\":{\"clock\":\"calendar\"}}"));
+
+  // A new engine works in the list. The other section is blocked, and nothing is picked for it.
+  Json day = todayAt(engine, "2026-11-02T09:00");
+  CHECK_EQ(day["section"].asStr(), string(SECTION_TOP150));
+  CHECK(!day["top150"]["blocked"].asBool());
+  CHECK_EQ(static_cast<int>(day["top150"]["items"].size()), CODE_NEW);
+  CHECK_EQ(day["top150"]["total"].asInt(), CODE_NEW);
+  CHECK(day["code"]["blocked"].asBool());
+  CHECK(day["code"]["items"].items().empty());
+  CHECK_EQ(day["code"]["total"].asInt(), 0);
+  CHECK_EQ(day["code"]["waiting"].asInt(), 0);
+  CHECK_EQ(day["code"]["overflow"].asInt(), 0);
+  CHECK_EQ(day["code"]["counts"]["new"].asInt(), 20);
+  CHECK(savedQueue(engine, SECTION_CODE)["items"].items().empty());
+
+  // Miss one of the day's two and leave the other. Then turn to the other problems.
+  const vector<string> listDay = laneIds(day, SECTION_TOP150);
+  if (listDay.size() != 2) return;
+  call(engine, gradeRequest(listDay[0], "r", "2026-11-02T10:00"));
+  const string left = savedQueue(engine, SECTION_TOP150).dump();
+  chooseSection(engine, SECTION_CODE);
+  CHECK_EQ(savedQueue(engine, SECTION_TOP150).dump(), left);   // choosing a section rebuilds nothing
+
+  // Now the list is the blocked one. It shows no queue, only what waits in it.
+  day = todayAt(engine, "2026-11-02T11:00");
+  CHECK_EQ(day["section"].asStr(), string(SECTION_CODE));
+  CHECK(!day["code"]["blocked"].asBool());
+  CHECK_EQ(static_cast<int>(day["code"]["items"].size()), CODE_NEW);
+  CHECK(day["top150"]["blocked"].asBool());
+  CHECK(day["top150"]["items"].items().empty());
+  CHECK_EQ(day["top150"]["total"].asInt(), 0);
+  CHECK_EQ(day["top150"]["waiting"].asInt(), 1);     // the new problem you left
+  CHECK_EQ(day["top150"]["overflow"].asInt(), 0);    // the miss isn't due yet
+  CHECK_EQ(day["top150"]["counts"]["red"].asInt(), 1);
+  CHECK_EQ(day["top150"]["list"]["goneOver"].asInt(), 1);
+
+  /*
+  A week in the other section. The list's queue stays exactly as it was left, day after day, and
+  its check waits with no penalty: it falls due within four days and is still at its first check.
+  */
+  for (int d = 3; d <= 9; ++d) {
+    const string now = "2026-11-0" + to_string(d) + "T09:00";
+    day = todayAt(engine, now);
+    for (const Json& item : day["code"]["items"].items()) {
+      CHECK(!onTheList(item["id"].asStr()));
+      if (d < 9) call(engine, gradeRequest(item["id"].asStr(), "b", now.c_str()));   // the last day's are left waiting
+    }
+    CHECK_EQ(savedQueue(engine, SECTION_TOP150).dump(), left);
+  }
+  day = todayAt(engine, "2026-11-09T10:00");
+  CHECK_EQ(day["top150"]["waiting"].asInt(), 1);
+  CHECK_EQ(day["top150"]["overflow"].asInt(), 1);
+  CHECK_EQ(day["top150"]["counts"]["due"].asInt(), 1);
+  CHECK_EQ(problemAt(engine, listDay[0], "2026-11-09T10:00")["position"].asStr(), string("Red, check 1 of 2"));
+
+  // The blocked queue survives a save and a load.
+  Engine reloaded;
+  reloaded.loadResources(twoSections());
+  CHECK(reloaded.loadState(engine.saveState()));
+  CHECK_EQ(savedQueue(reloaded, SECTION_TOP150).dump(), left);
+  const Json again = todayAt(reloaded, "2026-11-09T11:00");
+  CHECK_EQ(again["section"].asStr(), string(SECTION_CODE));
+  CHECK_EQ(again["top150"].dump(), day["top150"].dump());
+  CHECK_EQ(savedQueue(reloaded, SECTION_TOP150).dump(), left);
+
+  /*
+  Back to the list the next day: its queue catches up to today. The check that fell due is served,
+  the new problem that was waiting is still there and takes one of the day's new slots, and the
+  other section is now the blocked one, left as it was.
+  */
+  const string othersLeft = savedQueue(engine, SECTION_CODE).dump();
+  chooseSection(engine, SECTION_TOP150);
+  day = todayAt(engine, "2026-11-10T09:00");
+  CHECK(!day["top150"]["blocked"].asBool());
+  CHECK_EQ(savedQueue(engine, SECTION_TOP150)["date"].asStr(), string("2026-11-10"));
+  int fresh = 0;
+  bool checkServed = false, stillWaiting = false;
+  for (const Json& item : day["top150"]["items"].items()) {
+    const string id = item["id"].asStr();
+    CHECK(onTheList(id));
+    if (item["slot"].asStr() == "review") {
+      CHECK_EQ(id, listDay[0]);
+      checkServed = true;
+    } else {
+      ++fresh;
+      stillWaiting = stillWaiting || id == listDay[1];
+    }
+  }
+  CHECK(checkServed);
+  CHECK(stillWaiting);
+  CHECK_EQ(fresh, CODE_NEW);
+  CHECK_EQ(day["top150"]["overflow"].asInt(), 0);
+  CHECK(day["code"]["blocked"].asBool());
+  CHECK_EQ(day["code"]["waiting"].asInt(), CODE_NEW);
+  CHECK_EQ(savedQueue(engine, SECTION_CODE).dump(), othersLeft);
+}
+
+static void testMoreIsForTheChosenSection() {
+  Engine engine;
+  engine.loadResources(twoSections());
+  const string now = "2026-11-02T09:00";
+  todayAt(engine, now);
+
+  // With no section named it is the one you are working in, and one problem.
+  Json day = call(engine, "{\"cmd\":\"more\",\"now\":\"" + now + "\"}");
+  CHECK_EQ(static_cast<int>(day["top150"]["items"].size()), CODE_NEW + 1);
+  CHECK(savedQueue(engine, SECTION_CODE)["items"].items().empty());
+  day = call(engine, moreRequest(now, 2, SECTION_TOP150));
+  CHECK_EQ(static_cast<int>(day["top150"]["items"].size()), CODE_NEW + 3);
+
+  // The blocked section gives nothing: the request fails, and nothing changes.
+  const string before = engine.saveState();
+  expectRefused(engine, moreRequest(now, 1, SECTION_CODE), "blocked");
+  CHECK_EQ(engine.saveState(), before);
+
+  // The same the other way round.
+  chooseSection(engine, SECTION_CODE);
+  day = call(engine, "{\"cmd\":\"more\",\"now\":\"" + now + "\"}");
+  CHECK_EQ(static_cast<int>(day["code"]["items"].size()), CODE_NEW + 1);
+  CHECK_EQ(day["top150"]["waiting"].asInt(), CODE_NEW + 3);
+  const string after = engine.saveState();
+  expectRefused(engine, moreRequest(now, 1, SECTION_TOP150), "blocked");
+  CHECK_EQ(engine.saveState(), after);
+}
+
+static void testTheListCountsWhatIsGoneOver() {
+  Engine engine;
+  engine.loadResources(twoSections());
+  // Graded weeks before there was a list: lc1 clean, lc2 missed, and lc11, which isn't on it.
+  CHECK(engine.loadState(R"({"events":[{"id":"lc1","g":"b","d":"2026-10-01"},{"id":"lc2","g":"r","d":"2026-10-02"},
+    {"id":"lc11","g":"b","d":"2026-10-03"}]})"));
+  const string now = "2026-11-02T09:00";
+  auto list = [&] { return todayAt(engine, now)["top150"]["list"]; };
+
+  // The first pass counts every grade you ever gave, however it went.
+  Json progress = list();
+  CHECK_EQ(progress["total"].asInt(), LIST_SIZE);
+  CHECK_EQ(progress["goneOver"].asInt(), 2);
+  CHECK_EQ(progress["left"].asInt(), LIST_SIZE - 2);
+  CHECK_EQ(progress["pass"].asInt(), 1);
+  CHECK(!progress["canReset"].asBool());
+  CHECK(problemAt(engine, "lc1", now)["goneOver"].asBool());
+  CHECK(problemAt(engine, "lc2", now)["goneOver"].asBool());
+  CHECK(!problemAt(engine, "lc3", now)["goneOver"].asBool());
+
+  // Only what is left is handed out as new: the day's two, and six more to come.
+  vector<string> left = laneIds(todayAt(engine, now), SECTION_TOP150);
+  CHECK_EQ(static_cast<int>(left.size()), CODE_NEW);
+  for (const string& id : wouldPick(engine, SECTION_TOP150, now)) left.push_back(id);
+  CHECK_EQ(static_cast<int>(set<string>(left.begin(), left.end()).size()), LIST_SIZE - 2);
+  CHECK(!holds(left, "lc1") && !holds(left, "lc2"));
+
+  // Any grade goes over a problem, a miss too. One more grade in the same pass adds nothing, and undo takes it back.
+  call(engine, gradeRequest("lc3", "r", "2026-11-02T10:00"));
+  call(engine, gradeRequest("lc1", "y", "2026-11-02T10:00"));
+  CHECK_EQ(list()["goneOver"].asInt(), 3);
+  call(engine, "{\"cmd\":\"undo\",\"id\":\"lc3\"}");
+  CHECK_EQ(list()["goneOver"].asInt(), 2);
+  CHECK(!problemAt(engine, "lc3", now)["goneOver"].asBool());
+
+  // A problem you hid is left out of the list, gone over or not.
+  call(engine, hideRequest("lc4", now));
+  progress = list();
+  CHECK_EQ(progress["total"].asInt(), LIST_SIZE - 1);
+  CHECK_EQ(progress["goneOver"].asInt(), 2);
+  CHECK_EQ(progress["left"].asInt(), LIST_SIZE - 3);
+  call(engine, hideRequest("lc2", now));
+  progress = list();
+  CHECK_EQ(progress["total"].asInt(), LIST_SIZE - 2);
+  CHECK_EQ(progress["goneOver"].asInt(), 1);
+  CHECK_EQ(progress["left"].asInt(), LIST_SIZE - 3);
+
+  // The count is the same from the other section, where the list is blocked.
+  chooseSection(engine, SECTION_CODE);
+  CHECK_EQ(list().dump(), progress.dump());
+}
+
+static void testResetStartsTheNextPass() {
+  Engine engine;
+  engine.loadResources(twoSections());
+  auto listOf = [](const Json& day) { return day["top150"]["list"]; };
+
+  // The first pass. lc1 and lc2 are solved and pass their check, so they are gone for good. lc3 is missed.
+  for (int n = 1; n <= 9; ++n) call(engine, gradeRequest("lc" + to_string(n), n == 3 ? "r" : "b", "2026-11-02T09:00"));
+  call(engine, gradeRequest("lc1", "b", "2026-11-03T09:00"));
+  call(engine, gradeRequest("lc2", "b", "2026-11-03T09:00"));
+  CHECK_EQ(problemAt(engine, "lc1", "2026-11-04T09:00")["track"].asStr(), string("retired"));
+
+  // One problem is still to go over, so there is no reset yet, and asking changes nothing.
+  const string before = engine.saveState();
+  expectRefused(engine, resetRequest("2026-11-04T09:00"), "1 problem of the Top Interview 150 still to go over");
+  CHECK_EQ(engine.saveState(), before);
+  CHECK(!listOf(todayAt(engine, "2026-11-04T09:00"))["canReset"].asBool());
+
+  // The last one, however it goes. Now every problem is gone over and nothing is left to hand out.
+  call(engine, gradeRequest("lc10", "y", "2026-11-04T09:30"));
+  Json day = todayAt(engine, "2026-11-04T10:00");
+  CHECK(listOf(day)["canReset"].asBool());
+  CHECK_EQ(listOf(day)["goneOver"].asInt(), LIST_SIZE);
+  CHECK_EQ(listOf(day)["left"].asInt(), 0);
+  CHECK(wouldPick(engine, SECTION_TOP150, "2026-11-04T10:00").empty());
+
+  const char* resetDay = "2026-11-05T09:00";
+  const string historyBefore = problemAt(engine, "lc3", resetDay)["history"].dump();
+  const Json insightsBefore = insights(engine, resetDay);
+
+  // The reset: pass 2, where every problem counts as not done again. Straight after, it is refused like before.
+  day = call(engine, resetRequest(resetDay));
+  CHECK(day["dirty"].asBool());
+  CHECK_EQ(listOf(day)["pass"].asInt(), 2);
+  CHECK_EQ(listOf(day)["goneOver"].asInt(), 0);
+  CHECK_EQ(listOf(day)["left"].asInt(), LIST_SIZE);
+  CHECK(!listOf(day)["canReset"].asBool());
+  expectRefused(engine, resetRequest(resetDay), "10 problems of the Top Interview 150 still to go over");
+
+  // Nothing is forgotten: each problem stands where it stood, with its history, and your ratings are the same.
+  CHECK_EQ(problemAt(engine, "lc1", resetDay)["track"].asStr(), string("retired"));
+  CHECK_EQ(problemAt(engine, "lc1", resetDay)["attempts"].asInt(), 2);
+  CHECK(!problemAt(engine, "lc1", resetDay)["goneOver"].asBool());
+  CHECK_EQ(problemAt(engine, "lc3", resetDay)["position"].asStr(), string("Red, check 1 of 2"));
+  CHECK_EQ(problemAt(engine, "lc3", resetDay)["history"].dump(), historyBefore);
+  const Json insightsAfter = insights(engine, resetDay);
+  CHECK_EQ(insightsAfter["rating"].dump(), insightsBefore["rating"].dump());
+  CHECK_EQ(insightsAfter["patterns"].dump(), insightsBefore["patterns"].dump());
+
+  // The problems are handed out again as new ones, though none is new by its track.
+  int fresh = 0;
+  for (const Json& item : day["top150"]["items"].items()) {
+    CHECK(onTheList(item["id"].asStr()));
+    if (item["slot"].asStr() == "review") continue;
+    ++fresh;
+    CHECK(!item["goneOver"].asBool());
+    CHECK(item["track"].asStr() != "new");
+  }
+  CHECK_EQ(fresh, CODE_NEW);
+  // All ten of them: pull everything, and the whole list is in the queue.
+  const vector<string> queued = laneIds(call(engine, moreRequest(resetDay, 50)), SECTION_TOP150);
+  CHECK_EQ(static_cast<int>(set<string>(queued.begin(), queued.end()).size()), LIST_SIZE);
+
+  // A problem met again follows the click table from where it stood. Gone for good stays gone on a clean solve,
+  Json graded = call(engine, gradeRequest("lc1", "b", "2026-11-05T10:00"));
+  CHECK_EQ(graded["before"].asStr(), string("Retired"));
+  CHECK_EQ(graded["after"].asStr(), string("Retired"));
+  CHECK_EQ(graded["problem"]["track"].asStr(), string("retired"));
+  CHECK_EQ(graded["problem"]["attempts"].asInt(), 3);
+  CHECK(graded["problem"]["goneOver"].asBool());
+  // and comes back for its checks on a miss.
+  graded = call(engine, gradeRequest("lc2", "r", "2026-11-05T10:00"));
+  CHECK_EQ(graded["before"].asStr(), string("Retired"));
+  CHECK_EQ(graded["after"].asStr(), string("Red, check 1 of 2"));
+  CHECK(graded["problem"]["dueIn"].asInt() >= 1 && graded["problem"]["dueIn"].asInt() <= 4);
+  // One that still had checks to go moves on like at any check.
+  graded = call(engine, gradeRequest("lc3", "b", "2026-11-05T10:00"));
+  CHECK_EQ(graded["after"].asStr(), string("Red, check 2 of 2"));
+  CHECK_EQ(listOf(todayAt(engine, "2026-11-05T11:00"))["goneOver"].asInt(), 3);
+}
+
+static void testAResetBringsTheNewPassAtOnce() {
+  /*
+  The last five problems of the pass are done on the day of the reset, and five is the day's cap.
+  The rebuilt queue keeps them as today's work, so it has no room left. The day's new problems come
+  anyway, on top of it, so the new pass is there to see.
+  */
+  Engine engine;
+  engine.loadResources(twoSections());
+  for (int n = 1; n <= 5; ++n) call(engine, gradeRequest("lc" + to_string(n), "b", "2026-11-02T09:00"));
+  todayAt(engine, "2026-11-03T09:00");
+  for (int n = 6; n <= 10; ++n) call(engine, gradeRequest("lc" + to_string(n), "b", "2026-11-03T10:00"));
+  Json day = call(engine, resetRequest("2026-11-03T11:00"));
+  CHECK_EQ(day["top150"]["done"].asInt(), CODE_CAP);
+  CHECK_EQ(static_cast<int>(day["top150"]["items"].size()), CODE_CAP + CODE_NEW);
+  int fresh = 0;
+  for (const Json& item : day["top150"]["items"].items()) {
+    if (item.has("doneToday")) continue;
+    ++fresh;
+    CHECK(atoi(item["id"].asStr().c_str() + 2) <= 5);   // not one of today's five
+    CHECK(item["slot"].asStr() != "review");
+    CHECK(!item["goneOver"].asBool());
+  }
+  CHECK_EQ(fresh, CODE_NEW);
+
+  // From the other section a reset works too. The list stays blocked, and its new pass waits until you turn to it.
+  Engine other;
+  other.loadResources(twoSections());
+  for (int n = 1; n <= LIST_SIZE; ++n) call(other, gradeRequest("lc" + to_string(n), "b", "2026-11-02T09:00"));
+  chooseSection(other, SECTION_CODE);
+  day = call(other, resetRequest("2026-11-03T09:00"));
+  CHECK_EQ(day["section"].asStr(), string(SECTION_CODE));
+  CHECK(day["top150"]["blocked"].asBool());
+  CHECK_EQ(day["top150"]["list"]["pass"].asInt(), 2);
+  CHECK_EQ(day["top150"]["list"]["left"].asInt(), LIST_SIZE);
+  CHECK(savedQueue(other, SECTION_TOP150)["items"].items().empty());
+  chooseSection(other, SECTION_TOP150);
+  day = todayAt(other, "2026-11-03T10:00");
+  CHECK_EQ(static_cast<int>(day["top150"]["items"].size()), CODE_NEW);
+  for (const Json& item : day["top150"]["items"].items()) CHECK(!item["goneOver"].asBool());
+}
+
+static void testAResetAddsOnlyTheDaysNewProblems() {
+  /*
+  What a reset adds is the day's own allowance, "New problems a day", and with none a day it adds
+  none. The pass is finished with five problems, the day's cap, either on the day of the reset,
+  which leaves that day full, or the day before, which leaves it empty. Nothing is due yet, so
+  whatever the queue holds beside the day's work is new.
+  */
+  auto newAfterReset = [](int newADay, bool fullDay) {
+    Engine engine;
+    engine.loadResources(twoSections());
+    CHECK(engine.loadState("{\"settings\":{\"codeNew\":" + to_string(newADay) + "}}"));
+    for (int n = 1; n <= 5; ++n) call(engine, gradeRequest("lc" + to_string(n), "b", "2026-11-02T09:00"));
+    todayAt(engine, "2026-11-03T08:00");
+    for (int n = 6; n <= LIST_SIZE; ++n) call(engine, gradeRequest("lc" + to_string(n), "b", "2026-11-03T09:00"));
+    const Json day = call(engine, resetRequest(fullDay ? "2026-11-03T10:00" : "2026-11-04T10:00"));
+    CHECK_EQ(day["top150"]["list"]["pass"].asInt(), 2);
+    CHECK_EQ(day["top150"]["done"].asInt(), fullDay ? CODE_CAP : 0);
+    int fresh = 0;
+    for (const Json& item : day["top150"]["items"].items()) {
+      if (item.has("doneToday")) continue;
+      CHECK(item["slot"].asStr() != "review" && !item["goneOver"].asBool());
+      ++fresh;
+    }
+    CHECK_EQ(static_cast<int>(day["top150"]["items"].size()), day["top150"]["done"].asInt() + fresh);
+    CHECK_EQ(day["top150"]["overflow"].asInt(), 0);
+    return fresh;
+  };
+  CHECK_EQ(newAfterReset(2, true), 2);    // a full day: they come on top of it
+  CHECK_EQ(newAfterReset(2, false), 2);   // an empty day: they are the day's own
+  CHECK_EQ(newAfterReset(1, true), 1);
+  CHECK_EQ(newAfterReset(0, true), 0);    // none a day is none after a reset too
+  CHECK_EQ(newAfterReset(0, false), 0);
+
+  // With none a day the new pass is still there when you ask for it.
+  Engine engine;
+  engine.loadResources(twoSections());
+  CHECK(engine.loadState("{\"settings\":{\"codeNew\":0}}"));
+  for (int n = 1; n <= LIST_SIZE; ++n) call(engine, gradeRequest("lc" + to_string(n), "b", "2026-11-02T09:00"));
+  CHECK(call(engine, resetRequest("2026-11-03T09:00"))["top150"]["items"].items().empty());
+  const Json more = call(engine, "{\"cmd\":\"more\",\"now\":\"2026-11-03T10:00\"}");
+  CHECK_EQ(static_cast<int>(more["top150"]["items"].size()), 1);
+  for (const Json& item : more["top150"]["items"].items()) CHECK(item["slot"].asStr() != "review" && !item["goneOver"].asBool());
+}
+
+static void testAResetIsOneLineInTheLog() {
+  Engine engine;
+  engine.loadResources(twoSections());
+  for (int n = 1; n <= LIST_SIZE; ++n) {
+    call(engine, gradeRequest("lc" + to_string(n), "b", n <= 5 ? "2026-11-02T09:00" : "2026-11-03T09:00"));
+  }
+  const char* now = "2026-11-06T09:00";   // a day with no practice on it
+  const Json before = todayAt(engine, now);
+  CHECK_EQ(before["studyDays"].asInt(), 2);
+  CHECK_EQ(insights(engine, now)["graded"].asInt(), LIST_SIZE);
+
+  // It is not practice: it marks no study day, moves no clock, and is no grade, for you or for the coach.
+  const Json after = call(engine, resetRequest(now));
+  CHECK_EQ(after["studyDays"].asInt(), 2);
+  CHECK_EQ(after["day"].asInt(), before["day"].asInt());
+  CHECK_EQ(insights(engine, now)["graded"].asInt(), LIST_SIZE);
+  CHECK_EQ(call(engine, pendingRequest(""))["total"].asInt(), LIST_SIZE);
+
+  // It is saved with the grades, one more line, and a loaded file is in the second pass too.
+  const string saved = engine.saveState();
+  CHECK(saved.find(TOP150_RESET_ID) != string::npos);
+  CHECK_EQ(static_cast<int>(Json::parse(saved)["events"].size()), LIST_SIZE + 1);
+  Engine reloaded;
+  reloaded.loadResources(twoSections());
+  CHECK(reloaded.loadState(saved));
+  CHECK_EQ(reloaded.saveState(), saved);
+  const Json loaded = todayAt(reloaded, now);
+  CHECK_EQ(loaded["top150"]["list"]["pass"].asInt(), 2);
+  CHECK_EQ(loaded["top150"]["list"]["goneOver"].asInt(), 0);
+  CHECK_EQ(loaded["studyDays"].asInt(), 2);
+
+  // Undo takes back the last line of the log, and says so when that was a reset. The pass before is back, whole.
+  Json undone = call(engine, "{\"cmd\":\"undo\"}");
+  CHECK(undone["reset"].asBool());
+  CHECK_EQ(undone["id"].asStr(), string(TOP150_RESET_ID));
+  const Json back = todayAt(engine, now);
+  CHECK_EQ(back["top150"]["list"].dump(), before["top150"]["list"].dump());
+  CHECK(back["top150"]["list"]["canReset"].asBool());
+  // Nothing the second pass handed out stays queued.
+  for (const Json& item : back["top150"]["items"].items()) CHECK_EQ(item["slot"].asStr(), string("review"));
+  CHECK_EQ(static_cast<int>(Json::parse(engine.saveState())["events"].size()), LIST_SIZE);
+
+  // Undoing a grade says it was no reset.
+  undone = call(engine, "{\"cmd\":\"undo\"}");
+  CHECK(!undone["reset"].asBool());
+  CHECK_EQ(undone["id"].asStr(), string("lc10"));
+}
+
+static void testARegradeStopsAtTheReset() {
+  // The last problem of a pass, the reset, and the same problem again in the next pass, all on one day.
+  Engine engine;
+  engine.loadResources(twoSections());
+  for (int n = 1; n <= 9; ++n) call(engine, gradeRequest("lc" + to_string(n), "b", "2026-11-02T09:00"));
+  call(engine, gradeRequest("lc10", "r", "2026-11-03T09:00"));
+  call(engine, resetRequest("2026-11-03T10:00"));
+  auto history = [&] {
+    const Json shown = problemAt(engine, "lc10", "2026-11-03T12:00");
+    string grades;
+    for (const Json& h : shown["history"].items()) grades += h["grade"].asStr();
+    return grades;
+  };
+
+  // In the new pass that is a second grade. It doesn't replace the miss from before the reset.
+  Json graded = call(engine, gradeRequest("lc10", "b", "2026-11-03T11:00"));
+  CHECK_EQ(graded["problem"]["attempts"].asInt(), 2);
+  CHECK_EQ(graded["before"].asStr(), string("Red, check 1 of 2"));
+  CHECK_EQ(graded["after"].asStr(), string("Red, check 2 of 2"));
+  CHECK(graded["problem"]["goneOver"].asBool());
+  CHECK_EQ(history(), string("rb"));
+
+  // Inside the new pass, a second click the same day still corrects the first.
+  graded = call(engine, gradeRequest("lc10", "y", "2026-11-03T11:05"));
+  CHECK_EQ(graded["problem"]["attempts"].asInt(), 2);
+  CHECK_EQ(graded["problem"]["track"].asStr(), string("yellow"));
+  CHECK_EQ(history(), string("ry"));
+  Json list = todayAt(engine, "2026-11-03T12:00")["top150"]["list"];
+  CHECK_EQ(list["pass"].asInt(), 2);
+  CHECK_EQ(list["goneOver"].asInt(), 1);
+
+  // Undo goes back the same way: the new pass's grade first, then the reset. The first pass is whole again, miss and all.
+  CHECK(!call(engine, "{\"cmd\":\"undo\"}")["reset"].asBool());
+  CHECK(call(engine, "{\"cmd\":\"undo\"}")["reset"].asBool());
+  list = todayAt(engine, "2026-11-03T12:00")["top150"]["list"];
+  CHECK_EQ(list["pass"].asInt(), 1);
+  CHECK(list["canReset"].asBool());
+  CHECK_EQ(history(), string("r"));
+}
+
+static void testAProgressFileFromBeforeTheSectionsStillLoads() {
+  /*
+  Version 2, as the app wrote it while it still had cards: one queue of problems with its date and
+  pulls beside it, a queue of cards, the settings for cards, and grades and hidden ids of cards
+  that no longer exist.
+  */
+  Engine engine;
+  engine.loadResources(twoSections());
+  string error;
+  CHECK(engine.loadState(R"({"v":2,
+    "settings":{"codeCap":4,"codeNew":1,"codeReviews":2,"cardCap":20,"cardNew":5,"decksOff":["signals","templates"],
+                "clock":"study","company":"","premium":false,"interviewDate":""},
+    "events":[{"id":"lc11","g":"r","d":"2026-11-02"},{"id":"signals-3","g":"b","d":"2026-11-02"},
+              {"id":"os-1","g":"y","d":"2026-11-03"},{"id":"lc12","g":"b","d":"2026-11-03"},
+              {"id":"lc1","g":"b","d":"2026-11-03"}],
+    "hidden":["lc30","cpp-4"],
+    "plan":{"date":"2026-11-04","pulls":1,
+            "code":[{"id":"lc11","slot":"review","why":"Red, check 1 of 2"},{"id":"lc15","slot":"practice","why":"x"},
+                    {"id":"lc16","slot":"new-pattern","why":"y"}],
+            "cards":[{"id":"signals-1","slot":"weak","why":"x"},{"id":"os-2","slot":"sibling","why":"x"}]}})", &error));
+  CHECK(error.empty());
+
+  // Its settings carry over, less the ones for cards. A file that names no section starts in the list, like a new one.
+  const Json answer = call(engine, "{\"cmd\":\"settings\"}");
+  CHECK(!answer["dirty"].asBool());   // loading it changed nothing that needs saving
+  const Json settings = answer["settings"];
+  CHECK_EQ(settings["codeCap"].asInt(), 4);
+  CHECK_EQ(settings["codeNew"].asInt(), 1);
+  CHECK_EQ(settings["codeReviews"].asInt(), 2);
+  CHECK_EQ(settings["section"].asStr(), string(SECTION_TOP150));
+  for (const char* gone : {"cardCap", "cardNew", "decksOff"}) CHECK(!settings.has(gone));
+
+  // Its queue of problems is the other section's queue now, whole: the date, the pulls and every problem in order.
+  const Json queue = savedQueue(engine, SECTION_CODE);
+  CHECK_EQ(queue["date"].asStr(), string("2026-11-04"));
+  CHECK_EQ(queue["pulls"].asInt(), 1);
+  vector<string> kept;
+  for (const Json& item : queue["items"].items()) {
+    kept.push_back(item["id"].asStr() + " " + item["slot"].asStr() + " " + item["why"].asStr());
+  }
+  CHECK(kept == vector<string>({"lc11 review Red, check 1 of 2", "lc15 practice x", "lc16 new-pattern y"}));
+
+  // It is blocked until you turn to it, and then it is there as it was.
+  Json day = todayAt(engine, "2026-11-04T09:00");
+  CHECK(day["code"]["blocked"].asBool());
+  CHECK_EQ(day["code"]["waiting"].asInt(), 2);
+  CHECK_EQ(day["top150"]["list"]["pass"].asInt(), 1);
+  CHECK_EQ(day["top150"]["list"]["goneOver"].asInt(), 1);   // lc1, graded before there was a list
+  CHECK_EQ(static_cast<int>(day["top150"]["items"].size()), 1);
+  chooseSection(engine, SECTION_CODE);
+  day = todayAt(engine, "2026-11-04T10:00");
+  CHECK(laneIds(day, SECTION_CODE) == vector<string>({"lc11", "lc15", "lc16"}));
+
+  // The cards' grades stay in the log and nothing reads them: the coach has three problems to judge, on two patterns.
+  CHECK_EQ(call(engine, pendingRequest(""))["total"].asInt(), 3);
+  CHECK_EQ(static_cast<int>(insights(engine, "2026-11-04T10:00")["patterns"].size()), 2);
+
+  // Saved again it is version 3 in the new shape, with the old log whole, and that loads as it was saved.
+  const string saved = engine.saveState();
+  const Json root = Json::parse(saved);
+  CHECK_EQ(root["v"].asInt(), STATE_VERSION);
+  CHECK_EQ(static_cast<int>(root["events"].size()), 5);
+  CHECK(saved.find("signals-3") != string::npos && saved.find("os-1") != string::npos);
+  CHECK(root["plan"]["code"].isObject() && root["plan"]["top150"].isObject());
+  CHECK(!root["plan"].has("cards") && !root["plan"].has("date"));
+  CHECK(!root["settings"].has("cardCap") && !root["settings"].has("decksOff"));
+  Engine again;
+  again.loadResources(twoSections());
+  CHECK(again.loadState(saved));
+  CHECK_EQ(again.saveState(), saved);
+}
+
+static void testAnOldQueueGivesUpItsListProblems() {
+  /*
+  Before the sections there was one queue, and it held any problem. Here it held two that are on
+  the list: lc1, missed and due for its check, and lc2, new and waiting. They belong to the list
+  now. So from the first day the list serves that check and hands lc2 out, with no visit to the
+  other section, and the other section never shows either of them.
+  */
+  const char* const oldFile = R"({"v":2,"settings":{"clock":"calendar"},"events":[{"id":"lc1","g":"r","d":"2026-11-01"}],
+    "plan":{"date":"2026-11-04","pulls":0,
+            "code":[{"id":"lc1","slot":"review","why":"Red, check 1 of 2"},{"id":"lc2","slot":"practice","why":"x"},
+                    {"id":"lc15","slot":"practice","why":"y"}],
+            "cards":[]}})";
+  Engine engine;
+  engine.loadResources(twoSections());
+  CHECK(engine.loadState(oldFile));
+
+  // Everything the list has, pulled into its queue: the check that is due, and all nine problems not gone over.
+  const Json day = call(engine, moreRequest("2026-11-04T09:00", 50));
+  const vector<string> queued = laneIds(day, SECTION_TOP150);
+  CHECK(holds(queued, "lc1"));
+  CHECK(holds(queued, "lc2"));
+  CHECK_EQ(static_cast<int>(queued.size()), LIST_SIZE);
+  CHECK_EQ(day["top150"]["overflow"].asInt(), 0);
+  CHECK_EQ(day["code"]["waiting"].asInt(), 1);   // lc15 alone
+
+  // The other section, the same day: its own problem is still waiting, and nothing of the list is in its queue.
+  chooseSection(engine, SECTION_CODE);
+  const vector<string> others = laneIds(todayAt(engine, "2026-11-04T10:00"), SECTION_CODE);
+  CHECK(holds(others, "lc15"));
+  for (const string& id : others) CHECK(!onTheList(id));
+
+  /*
+  They leave the old queue as the file is loaded, whichever comes first, the progress or the
+  resources, and that is a change to save: the file goes back with lc15 alone.
+  */
+  for (bool resourcesFirst : {true, false}) {
+    Engine loaded;
+    if (resourcesFirst) loaded.loadResources(twoSections());
+    CHECK(loaded.loadState(oldFile));
+    if (!resourcesFirst) loaded.loadResources(twoSections());
+    CHECK(call(loaded, "{\"cmd\":\"settings\"}")["dirty"].asBool());
+    const Json queue = savedQueue(loaded, SECTION_CODE);
+    CHECK_EQ(queue["date"].asStr(), string("2026-11-04"));
+    CHECK_EQ(static_cast<int>(queue["items"].size()), 1);
+    for (const Json& item : queue["items"].items()) CHECK_EQ(item["id"].asStr(), string("lc15"));
+    CHECK(savedQueue(loaded, SECTION_TOP150)["items"].items().empty());
+  }
+}
+
+static void testCompanyAndPremiumDoNotNarrowTheList() {
+  Engine engine;
+  engine.loadResources(twoSections());
+  const string now = "2026-11-02T09:00";
+  auto picked = [&](const char* section) {
+    const vector<string> ids = wouldPick(engine, section, now);
+    return set<string>(ids.begin(), ids.end());
+  };
+  // The list's problems the picker didn't reach, so the list's own order filled them in.
+  auto filledIn = [&] {
+    vector<string> ids;
+    const Json picks = call(engine, "{\"cmd\":\"recommend\",\"lane\":\"top150\",\"now\":\"" + now + "\",\"n\":50}");
+    for (const Json& row : picks["rows"].items()) {
+      if (row["why"].asStr() == "Next on the Top Interview 150 list.") ids.push_back(row["id"].asStr());
+    }
+    return ids;
+  };
+  const set<string> wholeList = picked(SECTION_TOP150);
+  CHECK_EQ(static_cast<int>(wholeList.size()), LIST_SIZE);
+  CHECK(filledIn() == vector<string>({"lc9", "lc7"}));   // the two with no pattern to draw them by
+
+  // A target company, and no Premium. The other section follows both: only what Google asks, less the Premium ones.
+  call(engine, "{\"cmd\":\"settings\",\"set\":{\"company\":\"google\",\"premium\":false}}");
+  CHECK(picked(SECTION_CODE) == (set<string>{"lc11", "lc12", "lc15", "lc16"}));
+  /*
+  The list is every problem of it whatever those say: lc8 is Premium, and Google asks only lc1 and
+  lc2. And the picker still draws them all as before. They aren't left for the list's order to fill in.
+  */
+  CHECK(picked(SECTION_TOP150) == wholeList);
+  CHECK(filledIn() == vector<string>({"lc9", "lc7"}));
+  Json day = call(engine, moreRequest(now, 50));
+  CHECK_EQ(static_cast<int>(day["top150"]["items"].size()), LIST_SIZE);
+
+  /*
+  A Premium problem waiting in a queue when Premium goes off: the other section drops it at the
+  next rebuild, the list keeps it.
+  */
+  call(engine, "{\"cmd\":\"settings\",\"set\":{\"company\":\"\",\"premium\":true}}");
+  chooseSection(engine, SECTION_CODE);
+  day = call(engine, moreRequest(now, 50));
+  CHECK_EQ(static_cast<int>(day["code"]["items"].size()), 20);
+  call(engine, "{\"cmd\":\"settings\",\"set\":{\"premium\":false}}");
+  const vector<string> others = laneIds(todayAt(engine, "2026-11-03T09:00"), SECTION_CODE);
+  CHECK_EQ(static_cast<int>(others.size()), 18);
+  CHECK(!holds(others, "lc13") && !holds(others, "lc14"));
+  chooseSection(engine, SECTION_TOP150);
+  const vector<string> list = laneIds(todayAt(engine, "2026-11-03T10:00"), SECTION_TOP150);
+  CHECK_EQ(static_cast<int>(list.size()), LIST_SIZE);
+  CHECK(holds(list, "lc8"));
+}
+
+static void testAWholePassCanBeFinishedFromTheQueue() {
+  /*
+  Nothing but the queue: each day take what "today" gives and grade it, then ask for one more and
+  grade that. Every problem of the list has to come up that way, the two the picker can't reach by
+  a pattern as well, or a pass could never be finished. lc6 is hidden: it never comes, and it holds
+  no pass up. Three passes, each ended by a reset.
+  */
+  Engine engine;
+  engine.loadResources(twoSections());
+  CHECK(engine.loadState("{\"settings\":{\"codeCap\":4,\"codeNew\":2,\"clock\":\"calendar\"}}"));
+  call(engine, hideRequest("lc6", "2026-11-01T09:00"));
+  const char* const grades[] = {"b", "y", "r"};
+  int date = parseDate("2026-11-02");
+  for (int pass = 1; pass <= 3; ++pass) {
+    set<string> asNew, goneOver;
+    bool finished = false;
+    for (int days = 0; days < 30 && !finished; ++days, ++date) {
+      const string now = nowOn(date);
+      auto work = [&](const Json& day) {
+        CHECK_EQ(day["top150"]["list"]["pass"].asInt(), pass);
+        for (const Json& item : day["top150"]["items"].items()) {
+          const string id = item["id"].asStr();
+          if (item.has("doneToday")) continue;
+          CHECK(onTheList(id) && id != "lc6");
+          if (item["slot"].asStr() != "review") {
+            CHECK(!item["goneOver"].asBool());
+            CHECK(asNew.insert(id).second);   // handed out as new once in a pass, never twice
+          }
+          call(engine, gradeRequest(id, grades[(atoi(id.c_str() + 2) + pass) % 3], now.c_str()));
+          goneOver.insert(id);
+        }
+      };
+      work(todayAt(engine, now));
+      work(call(engine, "{\"cmd\":\"more\",\"now\":\"" + now + "\"}"));
+      const Json list = todayAt(engine, now)["top150"]["list"];
+      CHECK_EQ(list["total"].asInt(), LIST_SIZE - 1);
+      CHECK_EQ(list["goneOver"].asInt(), static_cast<int>(goneOver.size()));
+      finished = list["canReset"].asBool();
+    }
+    CHECK(finished);
+    CHECK_EQ(static_cast<int>(goneOver.size()), LIST_SIZE - 1);
+    // In the first pass nothing had a grade, so every problem came as a new one.
+    if (pass == 1) CHECK_EQ(static_cast<int>(asNew.size()), LIST_SIZE - 1);
+    CHECK_EQ(call(engine, resetRequest(nowOn(date)))["top150"]["list"]["pass"].asInt(), pass + 1);
+  }
+}
+
+static void testSecondPassProblemsAreNotCountedAsChecks() {
+  /*
+  REVIEWS is the most checks a day's queue holds. A problem of the list handed out again in a later
+  pass is a new problem of that pass, not a check, so finishing it uses up none of the day's checks.
+  One check a day here. A problem is missed on the 3rd, and on the 8th the queue holds its check
+  and two new problems. Do those two, then change a setting so the queue is rebuilt: no check has
+  been done today, so the check must still be in the queue.
+  */
+  auto checkStays = [](bool secondPass) {
+    Engine engine;
+    engine.loadResources(twoSections());
+    CHECK(engine.loadState("{\"settings\":{\"codeCap\":5,\"codeNew\":2,\"codeReviews\":1,\"clock\":\"calendar\"}}"));
+    if (secondPass) {
+      for (int n = 1; n <= LIST_SIZE; ++n) call(engine, gradeRequest("lc" + to_string(n), "b", "2026-11-02T09:00"));
+      call(engine, resetRequest("2026-11-03T08:00"));
+    }
+    const vector<string> first = laneIds(todayAt(engine, "2026-11-03T09:00"), SECTION_TOP150);
+    CHECK_EQ(static_cast<int>(first.size()), CODE_NEW);
+    if (first.empty()) return false;
+    const string missed = first[0];
+    call(engine, gradeRequest(missed, "r", "2026-11-03T10:00"));
+    Json day = todayAt(engine, "2026-11-08T09:00");
+    int fresh = 0;
+    bool queued = false;
+    for (const Json& item : day["top150"]["items"].items()) {
+      if (item["id"].asStr() == missed) {
+        queued = item["slot"].asStr() == "review";
+        continue;
+      }
+      CHECK(item["slot"].asStr() != "review");
+      ++fresh;
+      call(engine, gradeRequest(item["id"].asStr(), "b", "2026-11-08T10:00"));
+    }
+    CHECK(queued);
+    CHECK_EQ(fresh, CODE_NEW);
+    call(engine, "{\"cmd\":\"settings\",\"set\":{\"codeCap\":6}}");
+    day = todayAt(engine, "2026-11-08T11:00");
+    for (const Json& item : day["top150"]["items"].items()) {
+      if (item["id"].asStr() == missed) return item["slot"].asStr() == "review" && !item.has("doneToday");
+    }
+    return false;
+  };
+  CHECK(checkStays(false));   // in the first pass
+  CHECK(checkStays(true));    // and in any later one
+}
+
+static void testAResetCountsNoNewProblemAsACheck() {
+  /*
+  The queue a reset rebuilds keeps what you finished that day. Those were new problems, the last
+  of the pass, so they use up none of the day's checks: with one check a day, and lc1's check due
+  and not done, that check is still in the queue after the reset, with the day's new problems
+  beside it. The same whether the pass that ends is the first, where the day's three had never
+  been graded, or a later one, where they had.
+  */
+  auto checkIsServed = [](bool laterPass) {
+    Engine engine;
+    engine.loadResources(twoSections());
+    CHECK(engine.loadState("{\"settings\":{\"codeCap\":8,\"codeNew\":2,\"codeReviews\":1,\"clock\":\"calendar\"}}"));
+    if (laterPass) {
+      for (int n = 1; n <= LIST_SIZE; ++n) call(engine, gradeRequest("lc" + to_string(n), "b", "2026-11-01T09:00"));
+      call(engine, resetRequest("2026-11-02T08:00"));
+    }
+    // The pass: lc1 missed and lc2 to lc7 solved on the 2nd. The last three on the 7th, by when lc1's check is due.
+    for (int n = 1; n <= 7; ++n) call(engine, gradeRequest("lc" + to_string(n), n == 1 ? "r" : "b", "2026-11-02T09:00"));
+    todayAt(engine, "2026-11-07T08:00");
+    for (int n = 8; n <= LIST_SIZE; ++n) call(engine, gradeRequest("lc" + to_string(n), "b", "2026-11-07T09:00"));
+    const Json day = call(engine, resetRequest("2026-11-07T10:00"));
+    CHECK_EQ(day["top150"]["list"]["pass"].asInt(), laterPass ? 3 : 2);
+    CHECK_EQ(day["top150"]["done"].asInt(), 3);
+    bool served = false;
+    int fresh = 0;
+    for (const Json& item : day["top150"]["items"].items()) {
+      if (item.has("doneToday")) continue;
+      if (item["id"].asStr() == "lc1") served = item["slot"].asStr() == "review";
+      else fresh += item["slot"].asStr() != "review";
+    }
+    CHECK_EQ(fresh, 2);
+    return served;
+  };
+  CHECK(checkIsServed(false));   // the first pass ends
+  CHECK(checkIsServed(true));    // a later pass ends
+}
+
+static void testACheckThatWasDueIsACheckInAnyPass() {
+  /*
+  The other side of that count. In a later pass a problem can be not gone over and have a check
+  due at once, and doing that check is a check: it uses up the day's one. lc1 was missed in the
+  first pass and its check has waited ever since. lc2 is missed in the second pass, on the 6th.
+  Both happen while you are in the other section, so the list's queue is first built on the 10th:
+  the two checks are due and no other, lc1's the longer, so it is the day's one check. Do it,
+  have the queue rebuilt, and lc2's check still waits for tomorrow.
+  */
+  Engine engine;
+  engine.loadResources(twoSections());
+  CHECK(engine.loadState("{\"settings\":{\"section\":\"code\",\"codeCap\":8,\"codeNew\":2,\"codeReviews\":1,\"clock\":\"calendar\"}}"));
+  for (int n = 1; n <= LIST_SIZE; ++n) call(engine, gradeRequest("lc" + to_string(n), n == 1 ? "r" : "b", "2026-11-01T09:00"));
+  call(engine, resetRequest("2026-11-02T09:00"));
+  call(engine, gradeRequest("lc2", "r", "2026-11-06T09:00"));
+  chooseSection(engine, SECTION_TOP150);
+  // The checks in the day's queue that are still to do.
+  auto checksToDo = [](const Json& day) {
+    string ids;
+    for (const Json& item : day["top150"]["items"].items()) {
+      if (item["slot"].asStr() == "review" && !item.has("doneToday")) ids += item["id"].asStr() + " ";
+    }
+    return ids;
+  };
+  Json day = todayAt(engine, "2026-11-10T09:00");
+  CHECK_EQ(checksToDo(day), string("lc1 "));
+  CHECK_EQ(day["top150"]["overflow"].asInt(), 1);   // lc2's
+  CHECK(!problemAt(engine, "lc1", "2026-11-10T09:00")["goneOver"].asBool());
+
+  call(engine, gradeRequest("lc1", "b", "2026-11-10T10:00"));
+  call(engine, "{\"cmd\":\"settings\",\"set\":{\"codeCap\":9}}");
+  day = todayAt(engine, "2026-11-10T11:00");
+  CHECK_EQ(day["top150"]["done"].asInt(), 1);
+  CHECK_EQ(checksToDo(day), string(""));            // the day's one check is done
+  CHECK_EQ(day["top150"]["overflow"].asInt(), 1);
+}
+
+static void testSectionIsASetting() {
+  Engine engine;
+  engine.loadResources(twoSections());
+  auto section = [](Engine& e) { return call(e, "{\"cmd\":\"settings\"}")["settings"]["section"].asStr(); };
+  // The solid ground comes first.
+  CHECK_EQ(string(DEFAULT_SECTION), string(SECTION_TOP150));
+  CHECK_EQ(section(engine), string(SECTION_TOP150));
+  CHECK_EQ(call(engine, "{\"cmd\":\"rules\"}")["section"].asStr(), string(SECTION_TOP150));
+
+  // Only the two names are taken, and a bad one leaves every setting in the request as it was.
+  expectRefused(engine, "{\"cmd\":\"settings\",\"set\":{\"section\":\"cards\",\"codeNew\":9}}", "section must be code or top150");
+  expectRefused(engine, "{\"cmd\":\"settings\",\"set\":{\"section\":\"\"}}", "section must be code or top150");
+  expectRefused(engine, "{\"cmd\":\"settings\",\"set\":{\"section\":150}}", "section must be code or top150");
+  CHECK_EQ(section(engine), string(SECTION_TOP150));
+  CHECK_EQ(call(engine, "{\"cmd\":\"settings\"}")["settings"]["codeNew"].asInt(), CODE_NEW);
+
+  // Choosing a section is saved with your progress and rebuilds nothing: both queues stay as they are.
+  todayAt(engine, "2026-11-02T09:00");
+  const string plan = Json::parse(engine.saveState())["plan"].dump();
+  const Json chosen = call(engine, "{\"cmd\":\"settings\",\"set\":{\"section\":\"code\"}}");
+  CHECK(chosen["dirty"].asBool());
+  CHECK_EQ(chosen["settings"]["section"].asStr(), string(SECTION_CODE));
+  CHECK_EQ(call(engine, "{\"cmd\":\"rules\"}")["section"].asStr(), string(SECTION_CODE));
+  CHECK_EQ(Json::parse(engine.saveState())["plan"].dump(), plan);
+  // Choosing the one you are in changes nothing at all.
+  CHECK(!call(engine, "{\"cmd\":\"settings\",\"set\":{\"section\":\"code\"}}")["dirty"].asBool());
+
+  // It survives a save and a load. A file with a section the app doesn't know starts in the list.
+  Engine reloaded;
+  reloaded.loadResources(twoSections());
+  CHECK(reloaded.loadState(engine.saveState()));
+  CHECK_EQ(section(reloaded), string(SECTION_CODE));
+  CHECK(reloaded.loadState("{\"settings\":{\"section\":\"cards\"}}"));
+  CHECK_EQ(section(reloaded), string(SECTION_TOP150));
+}
+
+static void testHidingFillsTheHoleFromTheSameSection() {
+  Engine engine;
+  engine.loadResources(twoSections());
+  const string now = "2026-11-02T09:00";
+  const vector<string> list = laneIds(todayAt(engine, now), SECTION_TOP150);
+  chooseSection(engine, SECTION_CODE);
+  const vector<string> others = laneIds(todayAt(engine, now), SECTION_CODE);
+  CHECK_EQ(static_cast<int>(list.size()), CODE_NEW);
+  CHECK_EQ(static_cast<int>(others.size()), CODE_NEW);
+  if (list.size() != 2 || others.size() != 2) return;
+
+  // Hide one of the day's problems: another of the same section takes its place.
+  Json day = call(engine, hideRequest(others[0], now));
+  const vector<string> after = laneIds(day, SECTION_CODE);
+  CHECK_EQ(static_cast<int>(after.size()), CODE_NEW);
+  if (after.size() != 2) return;
+  CHECK(after[0] != others[0] && !onTheList(after[0]));
+  CHECK_EQ(after[1], others[1]);
+
+  /*
+  A problem of the blocked section can be hidden too, from the library. It leaves that section's
+  queue for another of its own, the section stays blocked, and the list no longer counts it.
+  */
+  day = call(engine, hideRequest(list[0], now));
+  CHECK(day["top150"]["blocked"].asBool());
+  CHECK_EQ(day["top150"]["waiting"].asInt(), CODE_NEW);
+  CHECK_EQ(day["top150"]["list"]["total"].asInt(), LIST_SIZE - 1);
+  const Json saved = savedQueue(engine, SECTION_TOP150)["items"];
+  CHECK_EQ(static_cast<int>(saved.size()), CODE_NEW);
+  if (saved.size() != 2) return;
+  CHECK(saved.items()[0]["id"].asStr() != list[0] && onTheList(saved.items()[0]["id"].asStr()));
+  CHECK_EQ(saved.items()[1]["id"].asStr(), list[1]);
+  CHECK(laneIds(day, SECTION_CODE) == after);   // the section you are in isn't touched
+
+  // Hidden for good: neither section brings its one back.
+  CHECK(!holds(wouldPick(engine, SECTION_TOP150, "2026-11-03T09:00"), list[0]));
+  CHECK(!holds(wouldPick(engine, SECTION_CODE, "2026-11-03T09:00"), others[0]));
+}
+
+static void testMockAndStandingFollowTheSection() {
+  Engine engine;
+  engine.loadResources(twoSections());
+  auto mock = [&](int roll) {
+    vector<string> ids;
+    const Json dealt = call(engine, "{\"cmd\":\"mock\",\"now\":\"2026-11-03T09:00\",\"roll\":" + to_string(roll) + "}");
+    for (const Json& item : dealt["items"].items()) ids.push_back(item["id"].asStr());
+    CHECK_EQ(static_cast<int>(ids.size()), MOCK_PROBLEMS);
+    return ids;
+  };
+  auto slugs = [](const Json& rows) {
+    string out;
+    for (const Json& row : rows.items()) out += row["slug"].asStr() + " ";
+    return out;
+  };
+  auto standing = [&] { return call(engine, "{\"cmd\":\"standing\",\"now\":\"2026-11-03T09:00\"}"); };
+  // What "recommend" gives with no section named.
+  auto picks = [&] {
+    vector<string> ids;
+    const Json dry = call(engine, "{\"cmd\":\"recommend\",\"now\":\"2026-11-03T09:00\",\"n\":5}");
+    for (const Json& row : dry["rows"].items()) ids.push_back(row["id"].asStr());
+    CHECK_EQ(static_cast<int>(ids.size()), 5);
+    return ids;
+  };
+
+  // The list's three trie problems, all done. Trie has nothing new left in the list, and heap is still new.
+  for (const char* id : {"lc1", "lc3", "lc5"}) call(engine, gradeRequest(id, "b", "2026-11-02T09:00"));
+  Json s = standing();
+  CHECK_EQ(slugs(s["pull"]), string(""));
+  CHECK_EQ(slugs(s["newGround"]["patterns"]), string("heap "));
+  for (int roll = 0; roll < 30; ++roll) {
+    for (const string& id : mock(roll)) CHECK(onTheList(id) && atoi(id.c_str() + 2) % 2 == 0);   // a heap problem of the list
+  }
+  for (const string& id : picks()) CHECK(onTheList(id));
+
+  // In the other section trie has plenty left, and by now it is a pattern you have met.
+  chooseSection(engine, SECTION_CODE);
+  s = standing();
+  CHECK_EQ(slugs(s["pull"]), string("trie "));
+  CHECK_EQ(slugs(s["newGround"]["patterns"]), string("heap "));
+  for (int roll = 0; roll < 30; ++roll) {
+    for (const string& id : mock(roll)) CHECK(!onTheList(id));
+  }
+  for (const string& id : picks()) CHECK(!onTheList(id));
+}
+
+// Heap, with one finer topic, and trie. lc1 (heap, top k) and lc3 (trie) are on the list. lc2 (heap, top k) and lc4 (trie) are not.
+static string listWithATopic() {
+  return "{\"patterns\":[{\"slug\":\"heap\",\"name\":\"Heap\"},{\"slug\":\"trie\",\"name\":\"Trie\"}],"
+         "\"topics\":[{\"slug\":\"heap/top-k\",\"name\":\"Top k\",\"signal\":\"\",\"pattern\":0}],"
+         "\"tags\":[],\"companies\":[],"
+         "\"problems\":[{\"n\":1,\"t\":\"Heap on the list\",\"d\":2,\"r\":1700,\"f\":50,\"p\":[0],\"u\":[0],\"i\":1},"
+         "{\"n\":2,\"t\":\"Heap off it\",\"d\":2,\"r\":1700,\"f\":50,\"p\":[0],\"u\":[0]},"
+         "{\"n\":3,\"t\":\"Trie on the list\",\"d\":2,\"r\":1700,\"f\":50,\"p\":[1],\"i\":2},"
+         "{\"n\":4,\"t\":\"Trie off it\",\"d\":2,\"r\":1700,\"f\":50,\"p\":[1]}]}";
+}
+
+static void testAProblemNewToItsPassCountsAsRecent() {
+  Resources resources;
+  CHECK(resources.load(listWithATopic(), nullptr) == 4);
+  const Clock clock(ClockMode::CalendarDays);   // every date is a day
+  const int heap = 0, trie = 1, topK = 0;
+  auto graded = [](const char* id, Click click, int date) {
+    Event e;
+    e.id = id;
+    e.click = click;
+    e.date = date;
+    return e;
+  };
+  /*
+  All four problems solved on day 100, and a reset of the list on day 120. On day 121 both heap
+  problems are solved again: lc1, which is new to the second pass, and lc2, which is on no list,
+  so that is a plain re-grade. Today is day 122.
+  */
+  const vector<Event> firstPass = {graded("lc1", B, 100), graded("lc2", B, 100), graded("lc3", B, 100), graded("lc4", B, 100)};
+  const Event reset = graded(TOP150_RESET_ID, B, 120);
+  auto with = [&](initializer_list<Event> later) {
+    vector<Event> events = firstPass;
+    events.insert(events.end(), later);
+    return events;
+  };
+  const Profile before = buildProfile(resources, with({reset}), clock, 122);
+  CHECK_EQ(before.patterns[heap].recentSolved, 0.0);   // the first tries are three weeks old
+  const Profile after = buildProfile(resources, with({reset, graded("lc1", B, 121), graded("lc2", B, 121)}), clock, 122);
+  CHECK_EQ(after.patterns[heap].recentSolved, 1.0);    // lc1, and not lc2
+  CHECK_EQ(after.patterns[trie].recentSolved, 0.0);
+  CHECK_EQ(after.topics[topK].recentSolved, 1.0);      // its finer topic with it
+
+  // Without the reset both are re-grades in the same pass, and neither counts.
+  const Profile samePass = buildProfile(resources, with({graded("lc1", B, 121), graded("lc2", B, 121)}), clock, 122);
+  CHECK_EQ(samePass.patterns[heap].recentSolved, 0.0);
+  CHECK_EQ(samePass.topics[topK].recentSolved, 0.0);
+
+  // It counts by how it went, like a first try: less for a hint, nothing for a miss. And once a pass.
+  CHECK_EQ(buildProfile(resources, with({reset, graded("lc1", Y, 121)}), clock, 122).patterns[heap].recentSolved, CREDIT_YELLOW);
+  CHECK_EQ(buildProfile(resources, with({reset, graded("lc1", R, 121)}), clock, 122).patterns[heap].recentSolved, CREDIT_RED);
+  CHECK_EQ(buildProfile(resources, with({reset, graded("lc1", B, 121), graded("lc1", B, 122)}), clock, 122).patterns[heap].recentSolved, 1.0);
+  // It fades after RECENT_DAYS like any other.
+  const vector<Event> secondPass = with({reset, graded("lc1", B, 121)});
+  CHECK_EQ(buildProfile(resources, secondPass, clock, 121 + RECENT_DAYS - 1).patterns[heap].recentSolved, 1.0);
+  CHECK_EQ(buildProfile(resources, secondPass, clock, 121 + RECENT_DAYS).patterns[heap].recentSolved, 0.0);
+  // In the first pass a first try is new to its pass and a first try at once. It counts once, on the list or off it.
+  CHECK_EQ(buildProfile(resources, {graded("lc1", B, 100), graded("lc2", B, 100)}, clock, 101).patterns[heap].recentSolved, 2.0);
+  CHECK_EQ(buildProfile(resources, {graded("lc1", B, 100), graded("lc2", B, 100)}, clock, 101).topics[topK].recentSolved, 2.0);
+
+  // Only a first try ever moves a rating or counts as a first try. All of that is as it was before the second pass's solves.
+  CHECK_EQ(after.rating, before.rating);
+  CHECK_EQ(after.codeRating, before.codeRating);
+  CHECK_EQ(after.ratedTries, before.ratedTries);
+  CHECK_EQ(before.ratedTries, 4);
+  for (int p : {heap, trie}) {
+    CHECK_EQ(after.patterns[p].rating, before.patterns[p].rating);
+    CHECK_EQ(after.patterns[p].codeRating, before.patterns[p].codeRating);
+    CHECK_EQ(after.patterns[p].ratedTries, before.patterns[p].ratedTries);
+    CHECK_EQ(after.patterns[p].coldAttempts, 2);
+    CHECK_EQ(after.patterns[p].coldPasses, 2);
+    CHECK_EQ(after.patterns[p].cold.total, before.patterns[p].cold.total);
+    CHECK_EQ(after.patterns[p].code.total, before.patterns[p].code.total);
+    CHECK_EQ(after.patterns[p].code.pass, before.patterns[p].code.pass);
+  }
+  CHECK_EQ(after.topics[topK].firstTries.total, before.topics[topK].firstTries.total);
+  CHECK_EQ(after.topics[topK].firstTries.pass, before.topics[topK].firstTries.pass);
+  // They are reviews, as any second solve is.
+  CHECK(after.patterns[heap].review.total > before.patterns[heap].review.total);
+  CHECK_EQ(after.patterns[trie].review.total, 0.0);
+}
+
+static void testALaterPassLetsPatternsTakeTurns() {
+  /*
+  The pull steps a pattern back for each new problem of it solved lately. In a later pass over the
+  list that takes in its problems met again, since each is new to its pass, so the patterns take
+  turns there as they do in the first. A problem on no list is never new twice: solving it again
+  steps nothing back.
+  */
+  // A pattern's row of the pull, as "standing" shows it in the section you are in.
+  auto pullOf = [](Engine& engine, const char* slug, const char* now) {
+    const Json standing = call(engine, string("{\"cmd\":\"standing\",\"now\":\"") + now + "\"}");
+    for (const Json& row : standing["pull"].items()) {
+      if (row["slug"].asStr() == slug) return row;
+    }
+    CHECK(false);   // the pattern has no row
+    return Json();
+  };
+
+  /*
+  The whole list and lc11, a trie problem that is on no list, all solved on the 2nd. The reset
+  comes weeks later, from the other section, so the list has no queue yet and nothing of it is
+  held back from the pull.
+  */
+  Engine engine;
+  engine.loadResources(twoSections());
+  CHECK(engine.loadState("{\"settings\":{\"section\":\"code\",\"clock\":\"calendar\"}}"));
+  for (int n = 1; n <= 11; ++n) call(engine, gradeRequest("lc" + to_string(n), "b", "2026-11-02T09:00"));
+  call(engine, resetRequest("2026-11-20T09:00"));
+  chooseSection(engine, SECTION_TOP150);
+  const double heapShare = pullOf(engine, "heap", "2026-11-20T10:00")["share"].asNum();
+  CHECK_EQ(pullOf(engine, "heap", "2026-11-20T10:00")["recent"].asNum(), 1.0);   // nothing solved lately
+  CHECK_EQ(pullOf(engine, "trie", "2026-11-20T10:00")["recent"].asNum(), 1.0);
+
+  // lc2, a heap problem of the list, solved again in the second pass. And lc11 solved again.
+  call(engine, gradeRequest("lc2", "b", "2026-11-20T11:00"));
+  call(engine, gradeRequest("lc11", "b", "2026-11-20T11:00"));
+  CHECK_EQ(pullOf(engine, "heap", "2026-11-21T09:00")["recent"].asNum(), PULL_KEPT_PER_RECENT_PROBLEM);   // heap steps back
+  CHECK(pullOf(engine, "heap", "2026-11-21T09:00")["share"].asNum() < heapShare - 0.1);                   // so trie gets its turn
+  CHECK_EQ(pullOf(engine, "trie", "2026-11-21T09:00")["recent"].asNum(), 1.0);                            // lc11 changed nothing
+  // A week on, heap is back.
+  CHECK_EQ(pullOf(engine, "heap", "2026-11-26T09:00")["recent"].asNum(), PULL_KEPT_PER_RECENT_PROBLEM);
+  CHECK_EQ(pullOf(engine, "heap", "2026-11-27T09:00")["recent"].asNum(), 1.0);
+  // Your profile is one, so the other section's pull steps heap back just the same.
+  chooseSection(engine, SECTION_CODE);
+  CHECK_EQ(pullOf(engine, "heap", "2026-11-21T09:00")["recent"].asNum(), PULL_KEPT_PER_RECENT_PROBLEM);
+  CHECK_EQ(pullOf(engine, "trie", "2026-11-21T09:00")["recent"].asNum(), 1.0);
+
+  // With no reset lc2 is solved again inside the first pass, a re-grade like lc11's, and heap isn't stepped back.
+  Engine onePass;
+  onePass.loadResources(twoSections());
+  CHECK(onePass.loadState("{\"settings\":{\"section\":\"code\",\"clock\":\"calendar\"}}"));
+  for (int n = 1; n <= 11; ++n) call(onePass, gradeRequest("lc" + to_string(n), "b", "2026-11-02T09:00"));
+  call(onePass, gradeRequest("lc2", "b", "2026-11-20T11:00"));
+  CHECK_EQ(pullOf(onePass, "heap", "2026-11-21T09:00")["recent"].asNum(), 1.0);
+}
+
+static void testCardsAreGone() {
+  Engine engine;
+  engine.loadResources(twoSections());
+  const char* now = "2026-11-02T09:00";
+  // The commands that served cards and drills, and a card's id.
+  for (const char* cmd : {"card", "session", "diff"}) {
+    const string request = string("{\"cmd\":\"") + cmd + "\",\"id\":\"lc1\",\"now\":\"" + now + "\"}";
+    CHECK(engine.call(request).find("unknown command") != string::npos);
+  }
+  expectRefused(engine, gradeRequest("signals-1", "b", now), "unknown question");
+
+  // No answer names a kind, a deck or a lane of cards.
+  const Json view = problemAt(engine, "lc1", now);
+  for (const char* gone : {"kind", "deck", "deckTitle", "qcode", "answer", "code", "bug"}) CHECK(!view.has(gone));
+  CHECK(!todayAt(engine, now).has("cards"));
+  CHECK(!call(engine, string("{\"cmd\":\"facets\",\"now\":\"") + now + "\"}").has("decks"));
+  const Json rules = call(engine, "{\"cmd\":\"rules\"}");
+  CHECK(rules.has("problems") && !rules.has("cards"));
+  CHECK(!rules["problems"].has("blueAfterLast"));
+
+  // A front end that still sends the settings for cards gets no error, and they are kept nowhere.
+  const Json settings = call(engine, "{\"cmd\":\"settings\",\"set\":{\"cardCap\":3,\"cardNew\":1,\"decksOff\":[\"os\"]}}")["settings"];
+  for (const char* gone : {"cardCap", "cardNew", "decksOff"}) CHECK(!settings.has(gone));
+
+  // One schedule is left, so a walk through it takes no kind. No click repeats a check: a hint on a miss starts the hint routine.
+  const Json steps = call(engine, "{\"cmd\":\"simulate\",\"clicks\":[\"r\",\"y\",\"b\"]}")["steps"];
+  CHECK_EQ(static_cast<int>(steps.size()), 3);
+  if (steps.size() != 3) return;
+  CHECK_EQ(steps.items()[1]["move"].asStr(), string("ToYellow"));
+  CHECK_EQ(steps.items()[2]["to"].asStr(), string("Retired"));
+}
+
+static void testRandomSectionSwitchesKeepInvariants() {
+  Rng rng(2026);
+  const string resources = twoSections();
+  int switches = 0, resets = 0;
+  for (int run = 0; run < 10; ++run) {
+    Engine engine;
+    engine.loadResources(resources);
+    const int cap = 2 + rng.below(4);
+    engine.loadState("{\"settings\":{\"codeCap\":" + to_string(cap) + ",\"codeNew\":" + to_string(1 + rng.below(2)) + "}}");
+    string chosen = SECTION_TOP150;
+    int date = parseDate("2026-11-02");
+    int pass = 1;
+    set<string> pulled;   // every problem a pull or a reset added on top of the day's own
+    // Can still be handed out as new in its section.
+    auto notDone = [](const Json& view) {
+      return view["section"].asStr() == SECTION_TOP150 ? !view["goneOver"].asBool() : view["track"].asStr() == "new";
+    };
+    auto randomGrade = [&] { return rng.below(2) ? "b" : rng.below(2) ? "y" : "r"; };
+
+    for (int step = 0; step < 80; ++step) {
+      date += 1 + (rng.below(5) == 0 ? rng.below(6) : 0);  // some days get skipped
+      const string now = nowOn(date);
+      const string todayRequest = "{\"cmd\":\"today\",\"now\":\"" + now + "\"}";
+      if (rng.below(4) == 0) {
+        chosen = chosen == SECTION_CODE ? SECTION_TOP150 : SECTION_CODE;
+        chooseSection(engine, chosen.c_str());
+        ++switches;
+      }
+      const string other = chosen == SECTION_CODE ? SECTION_TOP150 : SECTION_CODE;
+      const Json blockedQueue = savedQueue(engine, other.c_str());
+
+      const Json day = Json::parse(engine.call(todayRequest));
+      CHECK(day["ok"].asBool());
+      CHECK_EQ(day["section"].asStr(), chosen);
+      const Json& mine = day[chosen.c_str()];
+      const Json& theirs = day[other.c_str()];
+
+      // Only the chosen section has a queue. The other says what waits in it, and counts every check it has due.
+      CHECK(!mine["blocked"].asBool());
+      CHECK_EQ(mine["total"].asInt(), static_cast<int>(mine["items"].size()));
+      CHECK(theirs["blocked"].asBool());
+      CHECK(theirs["items"].items().empty());
+      CHECK_EQ(theirs["total"].asInt(), 0);
+      CHECK_EQ(theirs["overflow"].asInt(), theirs["counts"]["due"].asInt());
+      int waiting = 0;
+      for (const Json& item : blockedQueue["items"].items()) {
+        const string request = "{\"cmd\":\"problem\",\"id\":\"" + item["id"].asStr() + "\",\"now\":\"" + now + "\"}";
+        const Json view = Json::parse(engine.call(request))["problem"];
+        CHECK_EQ(view["section"].asStr(), other);
+        waiting += item["slot"].asStr() != "review" && notDone(view);
+      }
+      CHECK_EQ(theirs["waiting"].asInt(), waiting);
+
+      /*
+      The bound holds on every single day, and only pulls you haven't finished go over it. Every
+      problem in the queue is the section's own and is there once: a check that is due, or a
+      problem not done yet.
+      */
+      set<string> seen;
+      int waitingPulls = 0;
+      for (const Json& item : mine["items"].items()) {
+        const string id = item["id"].asStr();
+        CHECK(seen.insert(id).second);
+        CHECK_EQ(item["section"].asStr(), chosen);
+        CHECK_EQ(onTheList(id), chosen == SECTION_TOP150);
+        if (item["slot"].asStr() == "review") {
+          CHECK(item.has("dueIn") && item["dueIn"].asInt() <= 0);
+        } else {
+          CHECK(notDone(item));
+          waitingPulls += pulled.count(id) > 0;
+        }
+      }
+      CHECK(static_cast<int>(mine["items"].size()) <= cap + waitingPulls);
+      CHECK(mine["overflow"].asInt() <= mine["counts"]["due"].asInt());
+
+      // The list's progress adds up, whichever section you are in.
+      const Json& list = day["top150"]["list"];
+      CHECK_EQ(list["total"].asInt(), LIST_SIZE);
+      CHECK_EQ(list["goneOver"].asInt() + list["left"].asInt(), LIST_SIZE);
+      CHECK_EQ(list["canReset"].asBool(), list["left"].asInt() == 0);
+      CHECK_EQ(list["pass"].asInt(), pass);
+
+      // Work through most of the queue. Now and then grade a problem from the library, in either section.
+      for (const Json& item : mine["items"].items()) {
+        if (rng.below(4) == 0) continue;  // leave some undone, so they roll over
+        engine.call(gradeRequest(item["id"].asStr(), randomGrade(), now.c_str()));
+      }
+      if (rng.below(3) == 0) engine.call(gradeRequest("lc" + to_string(1 + rng.below(30)), randomGrade(), now.c_str()));
+      if (rng.below(5) == 0) {
+        // With nothing graded since, the last line of the log is the reset, and undo takes that back.
+        if (Json::parse(engine.call("{\"cmd\":\"undo\"}"))["reset"].asBool()) --pass;
+      }
+      if (rng.below(3) == 0) {
+        set<string> queued;
+        const Json before = Json::parse(engine.call(todayRequest));
+        for (const Json& item : before[chosen.c_str()]["items"].items()) queued.insert(item["id"].asStr());
+        const Json more = Json::parse(engine.call("{\"cmd\":\"more\",\"now\":\"" + now + "\"}"));
+        CHECK(more["ok"].asBool());
+        for (const Json& item : more[chosen.c_str()]["items"].items()) {
+          if (!queued.count(item["id"].asStr())) pulled.insert(item["id"].asStr());
+        }
+        // The blocked section gives nothing more.
+        CHECK(engine.call("{\"cmd\":\"more\",\"lane\":\"" + other + "\",\"now\":\"" + now + "\"}").find("blocked") != string::npos);
+      }
+      if (rng.below(2) == 0) {
+        // A reset goes through exactly when every problem of the list is gone over.
+        const Json before = Json::parse(engine.call(todayRequest));
+        set<string> queued;
+        for (const Json& item : before["top150"]["items"].items()) queued.insert(item["id"].asStr());
+        const Json reset = Json::parse(engine.call(resetRequest(now)));
+        CHECK_EQ(reset["ok"].asBool(), before["top150"]["list"]["canReset"].asBool());
+        if (reset["ok"].asBool()) {
+          ++pass;
+          ++resets;
+          CHECK_EQ(reset["top150"]["list"]["pass"].asInt(), pass);
+          CHECK_EQ(reset["top150"]["list"]["goneOver"].asInt(), 0);
+          for (const Json& item : reset["top150"]["items"].items()) {
+            if (!queued.count(item["id"].asStr())) pulled.insert(item["id"].asStr());
+          }
+        }
+      }
+
+      // Whatever happened, the blocked section's queue is as it was left, and neither queue holds a problem of the other.
+      const string saved = engine.saveState();
+      const Json plan = Json::parse(saved)["plan"];
+      CHECK_EQ(plan[other.c_str()]["items"].dump(), blockedQueue["items"].dump());
+      CHECK_EQ(plan[other.c_str()]["pulls"].asInt(), blockedQueue["pulls"].asInt());
+      for (const Json& item : plan["code"]["items"].items()) CHECK(!onTheList(item["id"].asStr()));
+      for (const Json& item : plan["top150"]["items"].items()) CHECK(onTheList(item["id"].asStr()));
+
+      // Saving and loading never changes anything.
+      Engine copy;
+      copy.loadResources(resources);
+      CHECK(copy.loadState(saved));
+      CHECK_EQ(copy.saveState(), saved);
+      CHECK_EQ(copy.call(todayRequest), engine.call(todayRequest));
+    }
+  }
+  // The runs did go back and forth, and did reach later passes.
+  CHECK(switches > 100);
+  CHECK(resets > 10);
+}
+
 int main() {
-  testBlueExpires();
-  testBlueConsecutiveBreaks();
-  testYellowExpires();
-  testYellowFailureGoesRed();
-  testRedExpires();
-  testRedStaysRed();
-  testRedYellowRepeats();
-  testRetiredCanComeBack();
   testProblemCleanFirstTry();
   testProblemNeededAHint();
   testProblemMissed();
   testProblemSlipStartsThatRoutine();
   testProblemExtraDaysAreFixedButSpread();
   testGapCountsFromActualDay();
-  testLateCardIsNotPunished();
+  testLateProblemIsNotPunished();
   testStudyClockSkipsIdleDays();
   testCalendarClockCountsEveryDay();
   testDayRollover();
@@ -2409,10 +3591,9 @@ int main() {
   testRecommenderOnlyPicksUnseen();
   testMemorizationSignal();
   testWeakSlotAimsAtWeakPatterns();
-  testTriviaMissesDoNotDriveTheNeeds();
+  testOldMissTagsAreNeverRead();
   testImportOldTracker();
   testRuleChangeNeedsNoMigration();
-  testDrillDiff();
   testAttemptNamesAFileAndTouchesNoProgress();
   testAttemptIsRefusedWhenItCannotBeCode();
   testPendingListsGradesWithNoJudgement();
@@ -2436,7 +3617,6 @@ int main() {
   testStandingShowsWhatThePickerRunsOn();
   testTargetCompanyNarrowsThePicks();
   testSlipsNeverCountAgainstThePattern();
-  testSlipsDoNotChooseCards();
   testNeedsLandWhereTheyShowedUp();
   testZeroClueStartsOver();
   testExploringEasesTowardTheInterview();
@@ -2446,14 +3626,36 @@ int main() {
   testRatingFromFirstTries();
   testOnlyTheMainPatternCounts();
   testALevelSitsAtWhatAPickCanReach();
-  testCodingDecksStartSwitchedOff();
   testLevelFirstIgnoresHowManyProblems();
   testSubpatternBeforeProblem();
   testBadInputDoesNotCrash();
   testJson();
   testRandomClicksKeepInvariants();
   testRandomSessionsKeepInvariants();
-  testEveryDueCardGetsServedEventually();
+  testEveryDueProblemGetsServedEventually();
+  testAProblemBelongsToOneSection();
+  testOnlyTheChosenSectionMoves();
+  testMoreIsForTheChosenSection();
+  testTheListCountsWhatIsGoneOver();
+  testResetStartsTheNextPass();
+  testAResetBringsTheNewPassAtOnce();
+  testAResetAddsOnlyTheDaysNewProblems();
+  testAResetIsOneLineInTheLog();
+  testARegradeStopsAtTheReset();
+  testAProgressFileFromBeforeTheSectionsStillLoads();
+  testAnOldQueueGivesUpItsListProblems();
+  testCompanyAndPremiumDoNotNarrowTheList();
+  testAWholePassCanBeFinishedFromTheQueue();
+  testSecondPassProblemsAreNotCountedAsChecks();
+  testAResetCountsNoNewProblemAsACheck();
+  testACheckThatWasDueIsACheckInAnyPass();
+  testSectionIsASetting();
+  testHidingFillsTheHoleFromTheSameSection();
+  testMockAndStandingFollowTheSection();
+  testAProblemNewToItsPassCountsAsRecent();
+  testALaterPassLetsPatternsTakeTurns();
+  testCardsAreGone();
+  testRandomSectionSwitchesKeepInvariants();
 
   printf("%d checks, %d failed\n", checks, failures);
   return failures ? 1 : 0;

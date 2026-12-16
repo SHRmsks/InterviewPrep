@@ -19,9 +19,8 @@ struct InterviewPrepApp: App {
         .commands {
             CommandGroup(replacing: .newItem) {}
             CommandMenu("Study") {
-                Button("Start Problems") { model.start(lane: "code") }
-                Button("Start Cards") { model.start(lane: "cards") }
-                Button("Pull One More Problem") { model.pullMore(lane: "code") }
+                Button("Start Problems") { model.start() }
+                Button("Pull One More Problem") { model.pullMore() }
                 Button("Start a Mock Interview") { model.startMock() }
             }
         }
@@ -62,7 +61,6 @@ struct RootView: View {
                 } else {
                     switch model.section {
                     case .today: TodayView()
-                    case .decks: DecksView()
                     case .library: LibraryView()
                     case .insights: InsightsView()
                     }
@@ -96,7 +94,7 @@ private struct SettingsButton: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("Daily limits, target company, which days count, and export or import. ⌘, opens it too.")
+            .help("Daily limits, target company, which days count, coach, and export or import. ⌘, opens it too.")
         }
     }
 }
@@ -109,11 +107,18 @@ struct SettingsView: View {
         Form {
             if let settings {
                 Section("Daily queue") {
+                    Picker("Working in", selection: Binding(
+                        get: { settings.section },
+                        set: { update(["section": $0]) }
+                    )) {
+                        Text(SectionName.title(SectionName.top150)).tag(SectionName.top150)
+                        Text(SectionName.title(SectionName.code)).tag(SectionName.code)
+                    }
                     number("Problems a day", settings.codeCap, 1...50, key: "codeCap")
                     number("New problems a day", settings.codeNew, 0...20, key: "codeNew")
                     number("Reviews a day", settings.codeReviews, 0...50, key: "codeReviews")
-                    number("Cards a day", settings.cardCap, 1...200, key: "cardCap")
-                    number("New cards a day", settings.cardNew, 0...100, key: "cardNew")
+                    Text("Both sections run on these three numbers. The one you aren't working in is blocked: its queue waits as it is.")
+                        .font(.callout).foregroundStyle(.secondary)
                 }
                 Section("Recommendations") {
                     Picker("Target company", selection: Binding(
@@ -127,6 +132,8 @@ struct SettingsView: View {
                         get: { settings.premium },
                         set: { update(["premium": $0]) }
                     ))
+                    Text("Neither narrows the Top Interview 150: that list is every problem on it.")
+                        .font(.callout).foregroundStyle(.secondary)
                 }
                 Section("Interview") {
                     Toggle("I have an interview date", isOn: Binding(
@@ -159,6 +166,19 @@ struct SettingsView: View {
                         Text("Every calendar day").tag("calendar")
                     }
                 }
+                Section("Coach") {
+                    Picker("Review with", selection: Binding(
+                        get: { model.coachProvider },
+                        set: { model.setCoachProvider($0) }
+                    )) {
+                        ForEach(CoachProvider.allCases) { provider in
+                            Text(provider.displayName).tag(provider)
+                        }
+                    }
+                    Text(model.coachProvider.settingsDetail)
+                        .font(.callout).foregroundStyle(.secondary)
+                    if model.coachProvider == .claude { ClaudeSignInRow() }
+                }
                 Section("Your progress") {
                     HStack {
                         Button("Export…") { exportProgress() }
@@ -170,7 +190,7 @@ struct SettingsView: View {
         .formStyle(.grouped)
         // Tall enough for every section. Without a height the window opened at
         // about 450 points and hid export and import below the fold.
-        .frame(width: 440, height: 790)
+        .frame(width: 440, height: 950)
         .onAppear { settings = model.settings() }
     }
 

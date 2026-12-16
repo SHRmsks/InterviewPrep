@@ -23,23 +23,6 @@ array<double, NEED_COUNT> Profile::needShare() const {
   return share;
 }
 
-bool needHasDrills(int need) {
-  if (need == SEEING_NEED || need == KEY_STEP_NEED) return true;
-  return need >= 0 && need < FLAW_COUNT && FLAWS[need].deck != nullptr;
-}
-
-bool cardDrills(int need, const Question& card) {
-  if (card.kind == Kind::Problem) return false;
-  if (need == SEEING_NEED) {
-    // A signal card with no skill on record is taken to ask which pattern it is.
-    return card.deck == SIGNALS_DECK && (card.skill.empty() || card.skill == SKILL_SEES_PATTERN);
-  }
-  if (need == KEY_STEP_NEED) {
-    return (card.deck == SIGNALS_DECK && card.skill == SKILL_KEY_STEP) || card.deck == TEMPLATES_DECK;
-  }
-  return needHasDrills(need) && card.deck == FLAWS[need].deck;
-}
-
 const char* needSlug(int need) {
   if (need == SEEING_NEED) return "seeing-the-pattern";
   if (need == KEY_STEP_NEED) return "finding-the-key-step";
@@ -62,20 +45,6 @@ static void addNeed(Profile& profile, int need, double amount, const vector<int>
   for (int p : where) {
     if (p >= 0 && p < static_cast<int>(byPattern.size())) byPattern[p] += amount;
   }
-}
-
-/*
-A missed card that drills something is a small sign of it, shared among
-everything that card drills. Other cards imply nothing: a missed TLS card says
-nothing about how you code. Nor does any card imply a flaw the clock sets.
-*/
-static void addImplied(Profile& profile, const Question& card, double weight) {
-  vector<int> drilled;
-  for (int n = 0; n < NEED_COUNT; ++n) {
-    if (n < FLAW_COUNT && FLAWS[n].byClock) continue;
-    if (cardDrills(n, card)) drilled.push_back(n);
-  }
-  for (int n : drilled) addNeed(profile, n, weight / drilled.size(), card.patterns);
 }
 
 double Profile::topicScore(int topic, int pattern) const {
@@ -156,17 +125,29 @@ Profile buildProfile(const Resources& resources, const vector<Event>& events, co
   profile.topics.resize(resources.topics().size());
   for (vector<double>& byPattern : profile.needPatterns) byPattern.assign(patternCount, 0.0);
   vector<char> seen(resources.questions().size(), 0);
+  vector<char> seenThisPass(resources.questions().size(), 0);   // since the last reset of the Top Interview 150
   vector<int> startOver(patternCount, 0);
   vector<RatedTry> tries, codeTries;   // each first try twice: by the thinking, and by whether the code worked
   // Timed problem tries, and those over the box, by main pattern.
   vector<double> timed(patternCount, 0.0), slow(patternCount, 0.0);
 
   for (const Event& e : events) {
+    if (e.id == TOP150_RESET_ID) {
+      fill(seenThisPass.begin(), seenThisPass.end(), 0);
+      continue;
+    }
     const int index = resources.indexOf(e.id);
     if (index < 0) continue;  // a question since removed from the resources
     const Question& q = resources.questions()[index];
     const bool cold = !seen[index];
     seen[index] = 1;
+    /*
+    A problem of the Top Interview 150 met again in a later pass is new to that
+    pass. It steps its pattern back like any new problem (section 7 of
+    config.hpp), though only a first try ever moves a rating.
+    */
+    const bool newToPass = q.top150 > 0 && !seenThisPass[index];
+    seenThisPass[index] = 1;
 
     const double age = max(0, today - clock.day(e.date));
     const double decay = pow(0.5, age / HALF_LIFE_DAYS);
@@ -176,7 +157,7 @@ Profile buildProfile(const Resources& resources, const vector<Event>& events, co
     const int main = q.patterns.empty() ? -1 : q.patterns[0];
 
     // The clock needs no coach: an attempt longer than its time box was slow.
-    const bool overTheBox = q.kind == Kind::Problem && e.secs > timeboxMinutes(q.level) * 60;
+    const bool overTheBox = e.secs > timeboxMinutes(q.level) * 60;
     if (overTheBox) {
       for (int f = 0; f < FLAW_COUNT; ++f) {
         if (!FLAWS[f].byClock) continue;
@@ -184,7 +165,7 @@ Profile buildProfile(const Resources& resources, const vector<Event>& events, co
         profile.flawCounts[f] += 1;
       }
     }
-    if (q.kind == Kind::Problem && e.secs > 0 && main >= 0) {
+    if (e.secs > 0 && main >= 0) {
       timed[main] += decay;
       profile.patterns[main].timedTries += 1;
       if (overTheBox) {
@@ -199,7 +180,7 @@ Profile buildProfile(const Resources& resources, const vector<Event>& events, co
     flaws instead, on the patterns of the topics the coach named.
     */
     const Judged* judgement = nullptr;
-    if (q.kind == Kind::Problem && judged) {
+    if (judged) {
       const auto found = judged->find(gradeKey(e.id, formatDate(e.date)));
       if (found != judged->end() && !found->second.dropped) {
         const Judged& j = found->second;
@@ -208,7 +189,7 @@ Profile buildProfile(const Resources& resources, const vector<Event>& events, co
         if (j.hasModelGrade) codeCredit = min(codeCredit, creditFor(j.modelGrade, false));
         if (j.thinking >= 0) credit = j.thinking;
         if (j.recognised >= 0 && j.recognised < 1) {
-          // A wrong pick counts the pattern they went for too, so the two get drilled side by side.
+          // A wrong pick counts the pattern they went for too, so the two show side by side.
           vector<int> seeing = where;
           if (j.reachedFor >= 0) seeing.push_back(j.reachedFor);
           addNeed(profile, SEEING_NEED, (1.0 - j.recognised) * decay, seeing);
@@ -238,26 +219,22 @@ Profile buildProfile(const Resources& resources, const vector<Event>& events, co
       }
     }
 
-    if (q.kind == Kind::Problem && cold) {
-      // Your ratings count first tries only.
-      if (q.rating > 0 && main >= 0) {
-        tries.push_back({main, static_cast<double>(q.rating), credit, decay});
-        codeTries.push_back({main, static_cast<double>(q.rating), codeCredit, decay});
-      }
+    // Your ratings count first tries only.
+    if (cold && q.rating > 0 && main >= 0) {
+      tries.push_back({main, static_cast<double>(q.rating), credit, decay});
+      codeTries.push_back({main, static_cast<double>(q.rating), codeCredit, decay});
+    }
+    if (cold || newToPass) {
       // The finer topics it used: the coach's when it named some, else the problem's own.
       const vector<int>& used = judgement && !judgement->topics.empty() ? judgement->topics : q.topics;
       for (int t : used) {
         if (t < 0 || t >= static_cast<int>(profile.topics.size())) continue;
-        profile.topics[t].firstTries.add(codeCredit, decay);
+        if (cold) profile.topics[t].firstTries.add(codeCredit, decay);
         if (age < RECENT_DAYS) profile.topics[t].recentSolved += codeCredit;
       }
     }
 
-    double evidenceWeight = WEIGHT_FLASH;
-    if (q.kind == Kind::Problem) evidenceWeight = cold ? WEIGHT_COLD_PROBLEM : WEIGHT_REVIEW_PROBLEM;
-    else if (q.kind == Kind::Drill) evidenceWeight = WEIGHT_DRILL;
-
-    if (q.kind != Kind::Problem && e.click != Click::Blue) addImplied(profile, q, IMPLIED_FLAW_WEIGHT * decay);
+    const double evidenceWeight = cold ? WEIGHT_COLD_PROBLEM : WEIGHT_REVIEW_PROBLEM;
 
     for (size_t i = 0; i < q.patterns.size(); ++i) {
       if (q.patterns[i] >= static_cast<int>(profile.patterns.size())) continue;
@@ -265,19 +242,13 @@ Profile buildProfile(const Resources& resources, const vector<Event>& events, co
       const double share = i == 0 ? 1.0 : 0.5;  // the first pattern is the main one
       const double weight = decay * share;
 
-      if (q.kind == Kind::Problem) {
-        (cold ? stats.cold : stats.review).add(credit, weight);
-        if (cold && i == 0) {
-          stats.coldAttempts += 1;
-          stats.coldPasses += e.click == Click::Blue && !e.hinted;
-          stats.code.add(codeCredit, decay);
-          if (age < RECENT_DAYS) stats.recentSolved += codeCredit;
-        }
-      } else if (q.kind == Kind::Drill) {
-        stats.drill.add(credit, weight);
-      } else {
-        stats.flash.add(credit, weight);
+      (cold ? stats.cold : stats.review).add(credit, weight);
+      if (cold && i == 0) {
+        stats.coldAttempts += 1;
+        stats.coldPasses += e.click == Click::Blue && !e.hinted;
+        stats.code.add(codeCredit, decay);
       }
+      if ((cold || newToPass) && i == 0 && age < RECENT_DAYS) stats.recentSolved += codeCredit;
 
       stats.alpha += credit * evidenceWeight * weight;
       stats.beta += (1.0 - credit) * evidenceWeight * weight;

@@ -11,10 +11,12 @@ struct TodayView: View {
         ScrollView {
             if let today = model.today {
                 VStack(alignment: .leading, spacing: 16) {
+                    SectionSwitch(today: today)
+
                     HStack(spacing: 0) {
-                        Progress(title: "Problems", counts: today.code.counts)
+                        Progress(title: SectionName.title(SectionName.top150), counts: today.top150.counts)
                         Divider()
-                        Progress(title: "Cards", counts: today.cards.counts)
+                        Progress(title: SectionName.title(SectionName.code), counts: today.code.counts)
                     }
                     .background(Theme.sheet)
                     .clipShape(RoundedRectangle(cornerRadius: 10))
@@ -26,14 +28,11 @@ struct TodayView: View {
                         ReviewBar()
                     }
 
-                    HStack(alignment: .top, spacing: 16) {
-                        LaneView(title: "Problems", key: "code", lane: today.code)
-                        LaneView(title: "Cards", key: "cards", lane: today.cards)
-                    }
+                    LaneView(title: SectionName.title(today.section), lane: today.lane)
 
                     HStack(spacing: 14) {
                         Text("Mock interview").font(.system(size: 16, weight: .bold))
-                        Text("Two problems you have never seen, 45 minutes, no labels.")
+                        Text("Two problems from this section you haven't done, 45 minutes, no labels.")
                             .foregroundStyle(Theme.ink2)
                         Spacer()
                         Button("Start a mock") { model.startMock() }
@@ -54,6 +53,71 @@ struct TodayView: View {
             set: { if !$0 { model.reviewText = nil } }
         )) {
             ReviewSheet(text: model.reviewText ?? "")
+        }
+    }
+}
+
+/// Which section you are working in. The other one is blocked: its queue waits
+/// exactly as it is, and one line says what is in it.
+private struct SectionSwitch: View {
+    @Environment(AppModel.self) private var model
+    let today: Today
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Picker("Section", selection: Binding(get: { today.section }, set: { model.choose(section: $0) })) {
+                Text(SectionName.title(SectionName.top150)).tag(SectionName.top150)
+                Text(SectionName.title(SectionName.code)).tag(SectionName.code)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+            Text(blockedLine).font(.system(size: 12.5)).foregroundStyle(Theme.ink3)
+            Spacer()
+        }
+    }
+
+    private var blockedLine: String {
+        let lane = today.blockedLane
+        var waits: [String] = []
+        if lane.waiting > 0 { waits.append("\(lane.waiting) new waiting") }
+        if lane.overflow > 0 { waits.append("\(lane.overflow) \(lane.overflow == 1 ? "check" : "checks") due") }
+        let name = SectionName.title(today.blockedSection)
+        return waits.isEmpty ? "\(name) is blocked." : "\(name) is blocked: " + waits.joined(separator: ", ") + "."
+    }
+}
+
+/// The pass over the Top Interview 150: how many are gone over, and, once all
+/// of them are, the button that starts the next pass.
+private struct ListProgressRow: View {
+    @Environment(AppModel.self) private var model
+    let list: ListProgress
+    @State private var confirming = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Text("Pass \(list.pass)").fontWeight(.semibold)
+                Meter(value: list.total > 0 ? Double(list.goneOver) / Double(list.total) : 0)
+                Text("\(list.goneOver) of \(list.total) gone over").font(Theme.mono).foregroundStyle(Theme.ink2).fixedSize()
+            }
+            if list.canReset {
+                HStack(spacing: 10) {
+                    Text("You have gone over every problem on the list.").foregroundStyle(Theme.ink2)
+                    Spacer()
+                    Button("Reset") { confirming = true }
+                        .buttonStyle(.borderedProminent)
+                        .tint(Theme.ink)
+                }
+            }
+        }
+        .font(.system(size: 13))
+        .confirmationDialog("Start pass \(list.pass + 1) over the Top Interview 150?", isPresented: $confirming) {
+            Button("Reset") { model.resetTop150() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("All \(list.total) problems count as not done again and are handed out afresh. "
+                + "Your grades, ratings and the coach's judgements stay.")
         }
     }
 }
@@ -166,9 +230,14 @@ private struct StandingPanel: View {
                         .font(.system(size: 12.5))
                 }
             }
-            // Until a pattern has been tried there is nothing to pull from, so every new problem is new ground.
-            line(tried ? "\(percent(ground.share)) go to \(ground.goesTo)." : "Every new problem goes to a new pattern for now.",
-                 ground.left > 0 ? "\(ground.left) left, most asked first: " + firstFew(ground.patterns.map(\.name)) : nil)
+            if !tried && ground.left == 0 {
+                // No pattern has a problem left to hand out: every one in this section is done.
+                Text("Nothing new is left to hand out in this section.").foregroundStyle(Theme.ink2)
+            } else {
+                // Until a pattern has been tried there is nothing to pull from, so every new problem is new ground.
+                line(tried ? "\(percent(ground.share)) go to \(ground.goesTo)." : "Every new problem goes to a new pattern for now.",
+                     ground.left > 0 ? "\(ground.left) left, most asked first: " + firstFew(ground.patterns.map(\.name)) : nil)
+            }
             if tried {
                 line("\(percent(1 - ground.share)) come by pull from the patterns you have tried.",
                      "Highest now: " + firstFew(standing.pull.map { "\($0.name) \(percent($0.share))" }))
@@ -268,7 +337,6 @@ private struct StandingPanel: View {
 private struct LaneView: View {
     @Environment(AppModel.self) private var model
     let title: String
-    let key: String
     let lane: Lane
 
     private var left: Int { lane.items.filter { $0.doneToday == nil }.count }
@@ -279,12 +347,13 @@ private struct LaneView: View {
                 Text(title).font(.system(size: 18, weight: .bold))
                 Text("\(lane.done)/\(lane.total)").font(Theme.mono).foregroundStyle(Theme.ink3)
                 Spacer()
-                Button(left > 0 ? "Start \(left)" : "Done") { model.start(lane: key) }
+                Button(left > 0 ? "Start \(left)" : "Done") { model.start() }
                     .buttonStyle(.borderedProminent)
                     .tint(Theme.ink)
                     .disabled(left == 0)
-                    .keyboardShortcut(key == "code" ? "p" : "k", modifiers: .command)
+                    .keyboardShortcut("p", modifiers: .command)
             }
+            if let list = lane.list { ListProgressRow(list: list) }
             if lane.items.isEmpty {
                 Text("Nothing queued.").foregroundStyle(Theme.ink3)
             } else {
@@ -302,7 +371,7 @@ private struct LaneView: View {
                         .foregroundStyle(Theme.ink3)
                 }
                 Spacer()
-                Button("Pull more") { model.pullMore(lane: key) }
+                Button("Pull more") { model.pullMore() }
             }
         }
         .sheetStyle()
@@ -312,7 +381,7 @@ private struct LaneView: View {
 
 private struct QueueRow: View {
     @Environment(AppModel.self) private var model
-    let item: Card
+    let item: Problem
 
     var body: some View {
         Button {
@@ -328,7 +397,7 @@ private struct QueueRow: View {
                                 .font(Theme.label)
                                 .foregroundStyle(level == "Hard" ? Theme.ink : Theme.ink3)
                         }
-                        if item.steps > 0 { Pips(card: item) }
+                        if item.steps > 0 { Pips(problem: item) }
                         if item.slot != "review" { SlotBadge(slot: item.slot) }
                     }
                 }
@@ -344,15 +413,11 @@ private struct QueueRow: View {
         .opacity(item.doneToday == nil ? 1 : 0.55)
     }
 
-    @ViewBuilder
     private var title: some View {
-        if let number = item.number {
-            HStack(alignment: .firstTextBaseline, spacing: 0) {
-                Text("\(number)").font(Theme.mono).foregroundColor(Theme.ink3).frame(width: 42, alignment: .leading)
-                Text(item.title).fontWeight(.medium).multilineTextAlignment(.leading)
-            }
-        } else {
-            Text(styledText(item.title)).fontWeight(.medium).multilineTextAlignment(.leading).lineLimit(3)
+        HStack(alignment: .firstTextBaseline, spacing: 0) {
+            // String(...) because a number put straight into Text gets a thousands comma.
+            Text(String(item.number)).font(Theme.mono).foregroundColor(Theme.ink3).frame(width: 42, alignment: .leading)
+            Text(item.title).fontWeight(.medium).multilineTextAlignment(.leading)
         }
     }
 }

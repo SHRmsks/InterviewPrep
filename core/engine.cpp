@@ -17,15 +17,6 @@ static Json failure(const string& message) {
   return Json::object().set("ok", false).set("error", message);
 }
 
-static const char* kindName(Kind kind) {
-  switch (kind) {
-    case Kind::Problem: return "problem";
-    case Kind::Flash: return "flash";
-    case Kind::Drill: return "drill";
-  }
-  return "flash";
-}
-
 static const char* levelName(int level) {
   return level == 1 ? "Easy" : level == 3 ? "Hard" : "Medium";
 }
@@ -36,8 +27,8 @@ static string capitalized(const char* text) {
   return s;
 }
 
-// "Red, check 2 of 3". Used wherever a card's position is put into words.
-static string describe(const CardState& s, const Schedule& schedule) {
+// "Red, check 2 of 2". Used wherever a problem's position is put into words.
+static string describe(const ProblemState& s, const Schedule& schedule) {
   if (s.track == Track::New) return "New";
   if (s.track == Track::Retired) return "Retired";
   return capitalized(trackName(s.track)) + ", check " + to_string(s.step + 1) + " of " +
@@ -50,7 +41,7 @@ static string gapText(const Gap& gap) {
   return to_string(gap.base) + "-" + to_string(gap.base + gap.spread) + "d";
 }
 
-static string nextCheck(const CardState& s, int today) {
+static string nextCheck(const ProblemState& s, int today) {
   if (s.track == Track::New) return "Not started";
   if (s.track == Track::Retired) return "Gone for good";
   const int days = s.due - today;
@@ -85,8 +76,7 @@ bool Engine::loadState(string_view json, string* error) {
   settings_.codeCap = s["codeCap"].asInt(CODE_CAP);
   settings_.codeNew = s["codeNew"].asInt(CODE_NEW);
   settings_.codeReviews = s["codeReviews"].asInt(CODE_REVIEWS);
-  settings_.cardCap = s["cardCap"].asInt(CARD_CAP);
-  settings_.cardNew = s["cardNew"].asInt(CARD_NEW);
+  if (s["section"].asStr() == SECTION_CODE || s["section"].asStr() == SECTION_TOP150) settings_.section = s["section"].asStr();
   settings_.company = s["company"].asStr();
   settings_.premium = s["premium"].asBool(false);
   // An unreadable date is dropped rather than refusing your whole history.
@@ -94,21 +84,6 @@ bool Engine::loadState(string_view json, string* error) {
   if (s.has("clock")) {
     settings_.clock = s["clock"].asStr() == "calendar" ? ClockMode::CalendarDays : ClockMode::StudyDays;
   }
-  // A file with no list keeps the default, the coding decks off.
-  if (s.has("decksOff")) {
-    settings_.decksOff.clear();
-    for (const Json& d : s["decksOff"].items()) settings_.decksOff.push_back(d.asStr());
-  }
-  // A file from when every deck started switched on: the coding decks go off, once (section 5 of config.hpp).
-  const bool decksChanged = root["v"].asInt(1) < STATE_VERSION;
-  if (decksChanged) {
-    for (const char* deck : CODING_DECKS) {
-      if (find(settings_.decksOff.begin(), settings_.decksOff.end(), deck) == settings_.decksOff.end()) {
-        settings_.decksOff.push_back(deck);
-      }
-    }
-  }
-
   events_.clear();
   for (const Json& j : root["events"].items()) {
     Event e;
@@ -129,15 +104,15 @@ bool Engine::loadState(string_view json, string* error) {
   plan_ = Plan();
   const Json& p = root["plan"];
   if (p.isObject()) {
-    plan_.date = parseDate(p["date"].asStr());
-    plan_.pulls = p["pulls"].asInt();
-    auto readItems = [](const Json& list, vector<PlanItem>& out) {
-      for (const Json& j : list.items()) out.push_back({j["id"].asStr(), j["slot"].asStr(), j["why"].asStr()});
+    auto readLane = [](const Json& lane, const Json& items, LanePlan& out) {
+      out.date = parseDate(lane["date"].asStr());
+      out.pulls = lane["pulls"].asInt();
+      for (const Json& j : items.items()) out.items.push_back({j["id"].asStr(), j["slot"].asStr(), j["why"].asStr()});
     };
-    readItems(p["code"], plan_.code);
-    readItems(p["cards"], plan_.cards);
-    // As after any change of settings: rebuilt on the next "today", so cards from a deck now off make way.
-    if (decksChanged) plan_.date = -1;
+    // Before version 3 there was one queue of problems, with its date and pulls beside it.
+    if (p["code"].isArray()) readLane(p, p["code"], plan_.code);
+    else readLane(p["code"], p["code"]["items"], plan_.code);
+    readLane(p["top150"], p["top150"]["items"], plan_.top150);
   }
 
   if (resourcesLoaded_) rebuild();
@@ -147,12 +122,9 @@ bool Engine::loadState(string_view json, string* error) {
 string Engine::saveState() {
   Json s = Json::object();
   s.set("codeCap", settings_.codeCap).set("codeNew", settings_.codeNew).set("codeReviews", settings_.codeReviews);
-  s.set("cardCap", settings_.cardCap).set("cardNew", settings_.cardNew);
+  s.set("section", settings_.section);
   s.set("clock", settings_.clock == ClockMode::CalendarDays ? "calendar" : "study");
   s.set("company", settings_.company).set("premium", settings_.premium);
-  Json off = Json::array();
-  for (const auto& d : settings_.decksOff) off.push(d);
-  s.set("decksOff", off);
   s.set("interviewDate", settings_.interviewDate);
 
   Json events = Json::array();
@@ -176,47 +148,78 @@ string Engine::saveState() {
 
   Json root = Json::object();
   root.set("v", STATE_VERSION).set("settings", s).set("events", events).set("hidden", hidden);
-  // A plan waiting to be rebuilt is kept too, with no date, so its new faces aren't lost.
-  if (plan_.date >= 0 || !plan_.code.empty() || !plan_.cards.empty()) {
-    auto writeItems = [](const vector<PlanItem>& items) {
-      Json list = Json::array();
-      for (const auto& i : items) {
-        list.push(Json::object().set("id", i.id).set("slot", i.slot).set("why", i.why));
-      }
-      return list;
-    };
-    root.set("plan", Json::object().set("date", plan_.date >= 0 ? formatDate(plan_.date) : string()).set("pulls", plan_.pulls)
-                         .set("code", writeItems(plan_.code)).set("cards", writeItems(plan_.cards)));
-  }
+  // A queue waiting to be rebuilt is kept too, with no date, so its new problems aren't lost.
+  auto writeLane = [](const LanePlan& lane) {
+    Json list = Json::array();
+    for (const auto& i : lane.items) list.push(Json::object().set("id", i.id).set("slot", i.slot).set("why", i.why));
+    return Json::object().set("date", lane.date >= 0 ? formatDate(lane.date) : string()).set("pulls", lane.pulls)
+        .set("items", list);
+  };
+  root.set("plan", Json::object().set("code", writeLane(plan_.code)).set("top150", writeLane(plan_.top150)));
   dirty_ = false;
   return root.dump();
 }
 
 /*
 ── Replay ────────────────────────────────────────────────────────────────
-All card state is computed here from the click log. Nothing else writes it.
+Every problem's state is computed here from the click log. Nothing else
+writes it. A reset of the Top Interview 150 is a line in the same log: it
+grades nothing, and every problem counts as not gone over from there on.
 */
 
 void Engine::rebuild() {
   stable_sort(events_.begin(), events_.end(),
                    [](const Event& a, const Event& b) { return a.date < b.date; });
   clock_ = Clock(settings_.clock);
-  for (const Event& e : events_) clock_.markActive(e.date);
-
-  states_.assign(resources_.questions().size(), CardState());
   for (const Event& e : events_) {
+    if (e.id != TOP150_RESET_ID) clock_.markActive(e.date);   // a reset is not practice
+  }
+
+  states_.assign(resources_.questions().size(), ProblemState());
+  goneOver_.assign(resources_.questions().size(), 0);
+  gradedAsNew_.assign(resources_.questions().size(), 0);
+  pass_ = 1;
+  for (const Event& e : events_) {
+    if (e.id == TOP150_RESET_ID) {
+      fill(goneOver_.begin(), goneOver_.end(), 0);
+      ++pass_;
+      continue;
+    }
     const int i = resources_.indexOf(e.id);
     if (i < 0) continue;
-    const Schedule& schedule = scheduleOf(i);
+    const Schedule& schedule = PROBLEM_SCHEDULE;
     const int day = clock_.day(e.date);
+    /*
+    New when it was graded: never graded before, or in a later pass over the Top
+    Interview 150, not yet in that pass and with no check due. A check that was
+    due is a review however the pass stands.
+    */
+    gradedAsNew_[i] = freshIn(laneOf(i), i) && !isDue(states_[i], day);
     states_[i] = applyClick(states_[i], effectiveClick(states_[i], e, day, schedule), day, schedule, seedOf(e.id));
     states_[i].lastClick = e.click;
     states_[i].lastDate = e.date;
+    goneOver_[i] = 1;
   }
+  dropMisplaced();
 }
 
-const Schedule& Engine::scheduleOf(int index) const {
-  return resources_.questions()[index].kind == Kind::Problem ? PROBLEM_SCHEDULE : CARD_SCHEDULE;
+/*
+A problem queued in a section it doesn't belong to leaves that queue: one from
+a file older than the two sections, or queued before the list changed. Left
+there it would be out of reach, held by a queue that is blocked. Its own
+section picks it up, as a check when one is due and as a new problem otherwise.
+*/
+void Engine::dropMisplaced() {
+  for (Lane lane : {Lane::Code, Lane::Top150}) {
+    auto& items = plan_.of(lane).items;
+    const auto kept = remove_if(items.begin(), items.end(), [&](const PlanItem& item) {
+      const int i = resources_.indexOf(item.id);
+      return i >= 0 && laneOf(i) != lane;
+    });
+    if (kept == items.end()) continue;
+    items.erase(kept, items.end());
+    dirty_ = true;
+  }
 }
 
 /*
@@ -224,7 +227,7 @@ Your click, except on the check that would retire a problem: there a coach
 grade stricter than yours keeps it going (section 3 of config.hpp). The coach
 can add a check this way but never remove one.
 */
-Click Engine::effectiveClick(const CardState& s, const Event& e, int day, const Schedule& schedule) const {
+Click Engine::effectiveClick(const ProblemState& s, const Event& e, int day, const Schedule& schedule) const {
   if (s.track == Track::Retired || applyClick(s, e.click, day, schedule).track != Track::Retired) return e.click;
   const auto found = judged_.find(gradeKey(e.id, formatDate(e.date)));
   if (found == judged_.end() || found->second.dropped || !found->second.hasModelGrade) return e.click;
@@ -233,8 +236,35 @@ Click Engine::effectiveClick(const CardState& s, const Event& e, int day, const 
 
 Profile Engine::profile(int today) const { return buildProfile(resources_, events_, clock_, today, &judged_); }
 
-bool Engine::inLane(const Question& q, Lane lane) const {
-  return lane == Lane::Code ? q.kind == Kind::Problem : q.kind != Kind::Problem;
+// ── The two sections ──────────────────────────────────────────────────────
+
+Lane Engine::section() const { return settings_.section == SECTION_TOP150 ? Lane::Top150 : Lane::Code; }
+
+bool Engine::inLane(const Question& q, Lane lane) const { return (q.top150 > 0) == (lane == Lane::Top150); }
+
+Lane Engine::laneOf(int index) const { return resources_.questions()[index].top150 > 0 ? Lane::Top150 : Lane::Code; }
+
+static const char* laneName(Lane lane) { return lane == Lane::Top150 ? SECTION_TOP150 : SECTION_CODE; }
+
+/*
+A problem never graded, or in the Top Interview 150, one not graded yet in this
+pass. In the first pass the two are the same thing.
+*/
+bool Engine::freshIn(Lane lane, int i) const {
+  if (!inLane(resources_.questions()[i], lane)) return false;
+  return lane == Lane::Top150 ? !goneOver_[i] : states_[i].track == Track::New;
+}
+
+// How far this pass over the Top Interview 150 has come. A problem you hid is left out of it.
+Json Engine::top150Progress() const {
+  int total = 0, done = 0;
+  for (int i : resources_.top150()) {
+    if (hidden_.count(resources_.questions()[i].id)) continue;
+    ++total;
+    done += goneOver_[i] != 0;
+  }
+  return Json::object().set("total", total).set("goneOver", done).set("left", total - done).set("pass", pass_)
+      .set("canReset", total > 0 && done == total);
 }
 
 // ── Building a day's queue ────────────────────────────────────────────────
@@ -246,47 +276,9 @@ vector<char> Engine::takenSet() const {
     if (i >= 0) taken[i] = 1;
   };
   for (const auto& id : hidden_) take(id);
-  for (const auto& item : plan_.code) take(item.id);
-  for (const auto& item : plan_.cards) take(item.id);
+  for (const auto& item : plan_.code.items) take(item.id);
+  for (const auto& item : plan_.top150.items) take(item.id);
   return taken;
-}
-
-vector<Seed> Engine::seedsFor(Lane lane, int today) const {
-  const auto& questions = resources_.questions();
-  vector<Seed> seeds;
-
-  if (lane == Lane::Code) {
-    // Problems in play, most urgent first: due now, then recent misses.
-    vector<pair<double, int>> ranked;
-    for (int i = 0; i < static_cast<int>(questions.size()); ++i) {
-      const CardState& s = states_[i];
-      if (questions[i].kind != Kind::Problem || s.attempts == 0 || s.track == Track::Retired) continue;
-      double score = -0.2 * (today - s.lastDay);
-      if (isDue(s, today)) score += 3;
-      if (s.lastClick == Click::Red) score += 2;
-      else if (s.lastClick == Click::Yellow) score += 1;
-      ranked.emplace_back(-score, i);
-    }
-    sort(ranked.begin(), ranked.end());
-    for (size_t k = 0; k < ranked.size() && k < 8; ++k) seeds.push_back({ranked[k].second});
-    return seeds;
-  }
-
-  // Cards follow your recent misses on problems.
-  vector<char> added(questions.size(), 0);
-  for (auto e = events_.rbegin(); e != events_.rend() && seeds.size() < 8; ++e) {
-    if (e->click == Click::Blue || today - clock_.day(e->date) > 7) continue;
-    const int i = resources_.indexOf(e->id);
-    if (i < 0 || added[i] || questions[i].kind != Kind::Problem) continue;
-    added[i] = 1;
-    seeds.push_back({i});
-  }
-  for (int i = 0; i < static_cast<int>(questions.size()) && seeds.size() < 12; ++i) {
-    const CardState& s = states_[i];
-    if (questions[i].kind == Kind::Problem || s.attempts == 0) continue;
-    if (s.track == Track::Red || s.track == Track::Yellow) seeds.push_back({i});
-  }
-  return seeds;
 }
 
 double Engine::exploreToday(int date) const {
@@ -303,10 +295,10 @@ RecommendContext Engine::contextFor(Lane lane, int date, const Profile& profile,
   const int today = clock_.day(date);
   RecommendContext context;
   context.explore = exploreToday(date);
-  // The new faces already in today's queue and not graded yet: the picker counts them as picked.
-  for (const PlanItem& item : lane == Lane::Code ? plan_.code : plan_.cards) {
+  // The new problems already in this section's queue and not graded yet: the picker counts them as picked.
+  for (const PlanItem& item : plan_.of(lane).items) {
     const int i = resources_.indexOf(item.id);
-    if (i >= 0 && states_[i].track == Track::New) context.waiting.push_back(i);
+    if (i >= 0 && item.slot != "review" && freshIn(lane, i)) context.waiting.push_back(i);
   }
   /*
   Every problem you have graded counts once, and so does each new one still
@@ -315,23 +307,19 @@ RecommendContext Engine::contextFor(Lane lane, int date, const Profile& profile,
   */
   set<string> graded;
   for (const Event& e : events_) {
-    const int i = resources_.indexOf(e.id);
-    if (i >= 0 && resources_.questions()[i].kind == Kind::Problem) graded.insert(e.id);
+    if (resources_.indexOf(e.id) >= 0) graded.insert(e.id);
   }
-  context.newSoFar = static_cast<int>(graded.size()) + (lane == Lane::Code ? static_cast<int>(context.waiting.size()) : 0);
+  context.newSoFar = static_cast<int>(graded.size() + context.waiting.size());
   context.resources = &resources_;
   context.states = &states_;
   context.profile = &profile;
-  context.seeds = seedsFor(lane, today);
   context.taken = &taken;
-  context.includePremium = settings_.premium;
-  context.company = settings_.company.empty() ? -1 : resources_.companyIndex(settings_.company);
+  context.fresh.assign(resources_.questions().size(), 0);
+  for (size_t i = 0; i < context.fresh.size(); ++i) context.fresh[i] = freshIn(lane, static_cast<int>(i));
+  // The list is every problem and no other, so neither your company nor the Premium switch narrows it.
+  context.includePremium = lane == Lane::Top150 || settings_.premium;
+  context.company = lane == Lane::Top150 || settings_.company.empty() ? -1 : resources_.companyIndex(settings_.company);
   context.slotOffset = today;
-  context.deckOff.assign(resources_.decks().size(), 0);
-  for (const auto& slug : settings_.decksOff) {
-    int d = resources_.deckIndex(slug);
-    if (d >= 0) context.deckOff[d] = 1;
-  }
   return context;
 }
 
@@ -345,7 +333,7 @@ static void interleave(vector<PlanItem>& items, const Resources& resources) {
     int i = resources.indexOf(item.id);
     if (i < 0) return -1;
     const Question& q = resources.questions()[i];
-    return q.patterns.empty() ? -2 - resources.deckIndex(q.deck) : q.patterns[0];
+    return q.patterns.empty() ? -2 : q.patterns[0];
   };
   for (size_t i = 1; i < items.size(); ++i) {
     const int previous = keyOf(items[i - 1]);
@@ -360,39 +348,73 @@ static void interleave(vector<PlanItem>& items, const Resources& resources) {
   }
 }
 
-void Engine::fillLane(Lane lane, int date, int cap, int wantNew, int minNew, int maxReviews,
-                      const vector<PlanItem>& before, vector<PlanItem>& out, const Profile& profile,
+/*
+The picker's choices for a section. It reaches every problem of the Top
+Interview 150 by its main pattern; should it ever leave one out, the list's
+own order fills in, so a pass can always be finished.
+*/
+vector<Pick> Engine::pickNew(Lane lane, int count, RecommendContext& context, Rng& rng) {
+  vector<Pick> picks = recommend(count, context, rng);
+  if (lane != Lane::Top150) return picks;
+  for (int i : resources_.top150()) {
+    if (static_cast<int>(picks.size()) >= count) break;
+    if (!context.fresh[i] || (*context.taken)[i]) continue;
+    (*context.taken)[i] = 1;
+    picks.push_back({i, Slot::Practice, "Next on the Top Interview 150 list.", false});
+  }
+  return picks;
+}
+
+// New problems for a section's queue beyond what the day gave: when you ask for more, hide one, or reset.
+vector<PlanItem> Engine::drawNew(Lane lane, int date, int count) {
+  LanePlan& plan = plan_.of(lane);
+  plan.pulls += 1;
+  const int today = clock_.day(date);
+  const Profile p = profile(today);
+  vector<char> taken = takenSet();
+  const uint64_t stream = lane == Lane::Top150 ? 300 : 100;
+  Rng rng(mixSeed(static_cast<uint64_t>(date), stream + static_cast<uint64_t>(plan.pulls)));
+  RecommendContext context = contextFor(lane, date, p, taken);
+  context.slotOffset = today + plan.pulls;
+  vector<PlanItem> items;
+  for (const Pick& pick : pickNew(lane, count, context, rng)) {
+    items.push_back({resources_.questions()[pick.question].id, pick.badge(), pick.why});
+  }
+  return items;
+}
+
+void Engine::fillLane(Lane lane, int date, const vector<PlanItem>& before, vector<PlanItem>& out, const Profile& profile,
                       vector<char>& taken, Rng& rng) {
   const auto& questions = resources_.questions();
   const int today = clock_.day(date);
+  // Both sections run on the same three numbers.
+  const int cap = settings_.codeCap, wantNew = settings_.codeNew, minNew = CODE_NEW_MIN, maxReviews = settings_.codeReviews;
 
   // A queue rebuilt mid-day keeps what you already finished today.
   int doneReviews = 0;
   for (int i = 0; i < static_cast<int>(questions.size()); ++i) {
-    const CardState& s = states_[i];
+    const ProblemState& s = states_[i];
     if (inLane(questions[i], lane) && s.attempts > 0 && s.lastDate == date) {
-      out.push_back({questions[i].id, "review", describe(s, scheduleOf(i))});
+      out.push_back({questions[i].id, "review", describe(s, PROBLEM_SCHEDULE)});
       taken[i] = 1;
-      doneReviews += s.attempts > 1;   // graded before today too
+      doneReviews += !gradedAsNew_[i];   // a check, not a new problem
     }
   }
 
   /*
-  A new face stays until you grade it or hide it, in the order it had. Only
-  one your settings now rule out (a Premium problem, a deck you turned off)
-  drops away, and a coding problem the picker from before 2026-11-09 chose,
-  which makes way for one the picker in section 7 chooses.
+  A new problem stays until you grade it or hide it, in the order it had. Only
+  one your settings now rule out (a Premium problem) drops away, and one the
+  picker from before 2026-11-09 chose, which makes way for one the picker in
+  section 7 chooses.
   */
   static const char* const oldPicks[] = {"coach", "explore", "sibling", "weak", "wildcard"};
   vector<PlanItem> kept;
   for (const PlanItem& item : before) {
     const int i = resources_.indexOf(item.id);
     if (item.slot == "review" || i < 0 || taken[i] || !inLane(questions[i], lane)) continue;
-    const Question& q = questions[i];
-    if (states_[i].track != Track::New) continue;
-    if (lane == Lane::Code && find(begin(oldPicks), end(oldPicks), item.slot) != end(oldPicks)) continue;
-    if (q.kind == Kind::Problem && q.premium && !settings_.premium) continue;
-    if (find(settings_.decksOff.begin(), settings_.decksOff.end(), q.deck) != settings_.decksOff.end()) continue;
+    if (!freshIn(lane, i)) continue;
+    if (find(begin(oldPicks), end(oldPicks), item.slot) != end(oldPicks)) continue;
+    if (lane == Lane::Code && questions[i].premium && !settings_.premium) continue;
     kept.push_back(item);
     taken[i] = 1;
   }
@@ -426,32 +448,35 @@ void Engine::fillLane(Lane lane, int date, int cap, int wantNew, int minNew, int
   const int newSlots = min(wantNew, room - reviewSlots);
 
   for (int k = 0; k < reviewSlots; ++k) {
-    out.push_back({questions[due[k]].id, "review", describe(states_[due[k]], scheduleOf(due[k]))});
+    out.push_back({questions[due[k]].id, "review", describe(states_[due[k]], PROBLEM_SCHEDULE)});
     taken[due[k]] = 1;
   }
   out.insert(out.end(), kept.begin(), kept.end());
   if (newSlots - keep > 0) {
     RecommendContext context = contextFor(lane, date, profile, taken);
-    for (const Pick& pick : recommend(lane, newSlots - keep, context, rng)) {
+    for (const Pick& pick : pickNew(lane, newSlots - keep, context, rng)) {
       out.push_back({questions[pick.question].id, pick.badge(), pick.why});
     }
   }
   interleave(out, resources_);
 }
 
+/*
+Builds today's queue for the section you are working in. The other section is
+blocked: its queue is left exactly as it was, for as long as you stay away.
+*/
 void Engine::ensurePlan(int date) {
-  if (plan_.date == date) return;
-  // What was queued before, so the new faces you haven't graded can stay.
-  const Plan before = move(plan_);
-  plan_ = Plan();
-  plan_.date = date;
+  const Lane lane = section();
+  LanePlan& plan = plan_.of(lane);
+  if (plan.date == date) return;
+  // What was queued before, so the new problems you haven't graded can stay.
+  const LanePlan before = move(plan);
+  plan = LanePlan();
+  plan.date = date;
   const Profile p = profile(clock_.day(date));
   vector<char> taken = takenSet();
-  Rng rng(mixSeed(static_cast<uint64_t>(date), 1));
-  fillLane(Lane::Code, date, settings_.codeCap, settings_.codeNew, CODE_NEW_MIN, settings_.codeReviews, before.code,
-           plan_.code, p, taken, rng);
-  fillLane(Lane::Cards, date, settings_.cardCap, settings_.cardNew, CARD_NEW_MIN, settings_.cardCap, before.cards,
-           plan_.cards, p, taken, rng);
+  Rng rng(mixSeed(static_cast<uint64_t>(date), lane == Lane::Top150 ? 2 : 1));
+  fillLane(lane, date, before.items, plan.items, p, taken, rng);
   dirty_ = true;
 }
 
@@ -459,19 +484,16 @@ void Engine::ensurePlan(int date) {
 
 Json Engine::view(int index, int date) const {
   const Question& q = resources_.questions()[index];
-  const CardState& s = states_[index];
-  const Schedule& schedule = scheduleOf(index);
+  const ProblemState& s = states_[index];
+  const Schedule& schedule = PROBLEM_SCHEDULE;
   const int today = clock_.day(date);
   Json v = Json::object();
-  v.set("id", q.id).set("kind", kindName(q.kind)).set("title", q.title).set("deck", q.deck);
+  v.set("id", q.id).set("title", q.title).set("section", laneName(laneOf(index)));
   v.set("track", trackName(s.track)).set("step", s.step).set("steps", checkCount(schedule, s.track));
   v.set("attempts", s.attempts).set("position", describe(s, schedule)).set("next", nextCheck(s, today));
   if (s.track != Track::New && s.track != Track::Retired) {
     v.set("dueIn", s.due - today);
-    /*
-    The checks on its way out, each with its gap, and which one is next. A card's
-    Red or Yellow goes on to Blue's checks; a problem is gone after its own.
-    */
+    // The checks on its way out, each with its gap, and which one is next.
     Json rail = Json::array();
     int at = 0;
     auto add = [&](Track track) {
@@ -481,15 +503,13 @@ Json Engine::view(int index, int date) const {
       }
     };
     add(s.track);
-    if (schedule.blueAfterLast && s.track != Track::Blue) add(Track::Blue);
     v.set("rail", rail).set("railAt", at);
   }
   if (s.attempts > 0 && s.lastDate == date) v.set("doneToday", clickName(s.lastClick));
-  if (q.kind == Kind::Problem) {
-    v.set("number", q.number).set("level", levelName(q.level)).set("rating", q.rating);
-    v.set("freq", static_cast<int>(round(q.freq))).set("premium", q.premium);
-    v.set("url", "https://leetcode.com/problems/" + q.slug + "/").set("tier", q.tier);
-  }
+  v.set("number", q.number).set("level", levelName(q.level)).set("rating", q.rating);
+  v.set("freq", static_cast<int>(round(q.freq))).set("premium", q.premium);
+  v.set("url", "https://leetcode.com/problems/" + q.slug + "/").set("tier", q.tier);
+  if (q.top150 > 0) v.set("goneOver", goneOver_[index] != 0);   // in this pass over the list
   return v;
 }
 
@@ -497,13 +517,7 @@ Json Engine::detail(int index, int date) const {
   const Question& q = resources_.questions()[index];
   Json v = view(index, date);
   v.set("timebox", timeboxMinutes(q.level));
-  if (q.kind == Kind::Problem) {
-    v.set("idea", q.idea).set("pitfall", q.pitfall).set("time", q.time).set("space", q.space);
-  } else {
-    v.set("qcode", q.qcode).set("answer", q.answer).set("code", q.code).set("bug", q.bug);
-    int deck = resources_.deckIndex(q.deck);
-    if (deck >= 0) v.set("deckTitle", resources_.decks()[deck].title);
-  }
+  v.set("idea", q.idea).set("pitfall", q.pitfall).set("time", q.time).set("space", q.space);
 
   Json patterns = Json::array();
   for (int p : q.patterns) {
@@ -563,14 +577,21 @@ Json Engine::laneCounts(Lane lane, int today) const {
 Json Engine::cmdToday(int date) {
   ensurePlan(date);
   const int today = clock_.day(date);
+  const Lane chosen = section();
 
-  auto lane = [&](Lane which, const vector<PlanItem>& items) {
-    Json list = planView(items, date);
-    int done = 0;
+  // The section you are working in shows its queue. The other is blocked and shows only what is waiting in it.
+  auto lane = [&](Lane which) {
+    const vector<PlanItem>& items = plan_.of(which).items;
+    const bool blocked = which != chosen;
+    int done = 0, waiting = 0;
     vector<char> listed(resources_.questions().size(), 0);
     for (const PlanItem& item : items) {
       int i = resources_.indexOf(item.id);
       if (i < 0) continue;
+      if (blocked) {
+        waiting += item.slot != "review" && freshIn(which, i);
+        continue;
+      }
       listed[i] = 1;
       done += states_[i].attempts > 0 && states_[i].lastDate == date;
     }
@@ -578,20 +599,24 @@ Json Engine::cmdToday(int date) {
     for (size_t i = 0; i < resources_.questions().size(); ++i) {
       if (!listed[i] && inLane(resources_.questions()[i], which) && isDue(states_[i], today)) ++overflow;
     }
-    return Json::object().set("items", list).set("done", done).set("total", static_cast<int>(items.size()))
-        .set("overflow", overflow).set("counts", laneCounts(which, today));
+    Json view = Json::object().set("items", blocked ? Json::array() : planView(items, date)).set("done", done)
+                    .set("total", blocked ? 0 : static_cast<int>(items.size())).set("overflow", overflow)
+                    .set("counts", laneCounts(which, today)).set("blocked", blocked).set("waiting", waiting);
+    if (which == Lane::Top150) view.set("list", top150Progress());
+    return view;
   };
 
   return Json::object().set("ok", true).set("date", formatDate(date)).set("day", today)
-      .set("studyDays", clock_.activeDays())
-      .set("code", lane(Lane::Code, plan_.code)).set("cards", lane(Lane::Cards, plan_.cards));
+      .set("studyDays", clock_.activeDays()).set("section", laneName(chosen))
+      .set("code", lane(Lane::Code)).set("top150", lane(Lane::Top150));
 }
 
 Json Engine::cmdMore(const Json& r, int date) {
   ensurePlan(date);
-  const Lane lane = r["lane"].asStr() == "cards" ? Lane::Cards : Lane::Code;
-  auto& items = lane == Lane::Code ? plan_.code : plan_.cards;
-  int want = max(1, r["n"].asInt(lane == Lane::Code ? 1 : 5));
+  const Lane lane = !r.has("lane") ? section() : r["lane"].asStr() == SECTION_TOP150 ? Lane::Top150 : Lane::Code;
+  if (lane != section()) return failure("That section is blocked while you work in the other one. Switch to it first.");
+  auto& items = plan_.of(lane).items;
+  int want = max(1, r["n"].asInt(1));
   const int today = clock_.day(date);
   const auto& questions = resources_.questions();
   vector<char> taken = takenSet();
@@ -607,21 +632,54 @@ Json Engine::cmdMore(const Json& r, int date) {
   });
   for (int i : due) {
     if (want == 0) break;
-    items.push_back({questions[i].id, "review", describe(states_[i], scheduleOf(i))});
-    taken[i] = 1;
+    items.push_back({questions[i].id, "review", describe(states_[i], PROBLEM_SCHEDULE)});
     --want;
   }
   if (want > 0) {
-    plan_.pulls += 1;
-    const Profile p = profile(today);
-    Rng rng(mixSeed(static_cast<uint64_t>(date), 100 + static_cast<uint64_t>(plan_.pulls)));
-    RecommendContext context = contextFor(lane, date, p, taken);
-    context.slotOffset = today + plan_.pulls;
-    for (const Pick& pick : recommend(lane, want, context, rng)) {
-      items.push_back({questions[pick.question].id, pick.badge(), pick.why});
-    }
+    const vector<PlanItem> fresh = drawNew(lane, date, want);
+    items.insert(items.end(), fresh.begin(), fresh.end());
   }
   dirty_ = true;
+  return cmdToday(date);
+}
+
+/*
+Starts the next pass over the Top Interview 150, once every problem of it has
+been gone over (section 5 of config.hpp). One line in the log, so undo takes
+it back.
+*/
+Json Engine::cmdTop150Reset(int date) {
+  const Json progress = top150Progress();
+  if (!progress["canReset"].asBool()) {
+    const int left = progress["left"].asInt();
+    return failure(to_string(left) + (left == 1 ? " problem" : " problems") +
+                   " of the Top Interview 150 still to go over in this pass. Reset comes after the last one.");
+  }
+  Event e;
+  e.id = TOP150_RESET_ID;
+  e.click = Click::Blue;   // a click is stored with every line; this one grades nothing
+  e.date = date;
+  events_.push_back(move(e));
+  rebuild();
+  plan_.top150.date = -1;  // rebuilt on the next "today"
+  dirty_ = true;
+  /*
+  What you finished today already fills the day, so the rebuilt queue may have
+  no room for a new problem. A reset should show the new pass starting, so the
+  day's new problems come anyway.
+  */
+  if (section() == Lane::Top150) {
+    ensurePlan(date);
+    const auto& items = plan_.top150.items;
+    const bool anyNew = any_of(items.begin(), items.end(), [&](const PlanItem& item) {
+      const int i = resources_.indexOf(item.id);
+      return i >= 0 && item.slot != "review" && freshIn(Lane::Top150, i);
+    });
+    if (!anyNew && settings_.codeNew > 0) {
+      const vector<PlanItem> fresh = drawNew(Lane::Top150, date, settings_.codeNew);
+      plan_.top150.items.insert(plan_.top150.items.end(), fresh.begin(), fresh.end());
+    }
+  }
   return cmdToday(date);
 }
 
@@ -632,9 +690,9 @@ Json Engine::cmdGrade(const Json& r, int date) {
   Click click;
   if (!parseClick(r["grade"].asStr(), &click)) return failure("grade must be b, y or r");
 
-  // Grading again on the same day corrects the earlier click.
+  // Grading again on the same day corrects the earlier click. One from before a reset belongs to the pass before.
   for (size_t i = events_.size(); i-- > 0;) {
-    if (events_[i].date != date) break;
+    if (events_[i].date != date || events_[i].id == TOP150_RESET_ID) break;
     if (events_[i].id == id) {
       events_.erase(events_.begin() + static_cast<long>(i));
       rebuild();
@@ -642,7 +700,7 @@ Json Engine::cmdGrade(const Json& r, int date) {
     }
   }
 
-  const CardState before = states_[index];
+  const ProblemState before = states_[index];
 
   Event e;
   e.id = id;
@@ -656,9 +714,9 @@ Json Engine::cmdGrade(const Json& r, int date) {
   dirty_ = true;
 
   // A problem graded outside the plan still belongs to today's work.
-  const CardState& after = states_[index];
-  return Json::object().set("ok", true).set("card", view(index, date))
-      .set("before", describe(before, scheduleOf(index))).set("after", describe(after, scheduleOf(index)))
+  const ProblemState& after = states_[index];
+  return Json::object().set("ok", true).set("problem", view(index, date))
+      .set("before", describe(before, PROBLEM_SCHEDULE)).set("after", describe(after, PROBLEM_SCHEDULE))
       .set("next", nextCheck(after, clock_.day(date)));
 }
 
@@ -677,18 +735,20 @@ Json Engine::cmdUndo(const Json& r) {
   events_.erase(events_.begin() + static_cast<long>(at));
   rebuild();
   dirty_ = true;
-  return Json::object().set("ok", true).set("id", id);
+  // The last line was a reset of the Top Interview 150: the pass before it is back.
+  const bool reset = id == TOP150_RESET_ID;
+  if (reset) plan_.top150.date = -1;
+  return Json::object().set("ok", true).set("id", id).set("reset", reset);
 }
 
-Json Engine::cmdCard(const Json& r, int date) {
+Json Engine::cmdProblem(const Json& r, int date) {
   const int index = resources_.indexOf(r["id"].asStr());
   if (index < 0) return failure("unknown question: " + r["id"].asStr());
-  return Json::object().set("ok", true).set("card", detail(index, date));
+  return Json::object().set("ok", true).set("problem", detail(index, date));
 }
 
 Json Engine::cmdLibrary(const Json& r, int date) {
-  const string kind = r["kind"].asStr();      // "problem", "card", or empty for all
-  const string deck = r["deck"].asStr();
+  const string section = r["section"].asStr();   // "code", "top150", or empty for both
   const string status = r["status"].asStr();  // a track name or "due"
   const int pattern = r.has("pattern") ? resources_.patternIndex(r["pattern"].asStr()) : -1;
   const bool curatedOnly = r["curated"].asBool(false);
@@ -702,10 +762,8 @@ Json Engine::cmdLibrary(const Json& r, int date) {
   vector<int> rows;
   for (int i = 0; i < static_cast<int>(questions.size()); ++i) {
     const Question& q = questions[i];
-    const CardState& s = states_[i];
-    if (kind == "problem" && q.kind != Kind::Problem) continue;
-    if (kind == "card" && q.kind == Kind::Problem) continue;
-    if (!deck.empty() && q.deck != deck) continue;
+    const ProblemState& s = states_[i];
+    if (!section.empty() && section != laneName(laneOf(i))) continue;
     if (curatedOnly && q.tier == 0) continue;
     if (r.has("pattern") && find(q.patterns.begin(), q.patterns.end(), pattern) == q.patterns.end()) continue;
     if (status == "due") { if (!isDue(s, today)) continue; }
@@ -722,7 +780,6 @@ Json Engine::cmdLibrary(const Json& r, int date) {
   stable_sort(rows.begin(), rows.end(), [&](int a, int b) {
     const Question& x = questions[a];
     const Question& y = questions[b];
-    if ((x.kind == Kind::Problem) != (y.kind == Kind::Problem)) return x.kind == Kind::Problem;
     const int tx = x.tier ? x.tier : 9, ty = y.tier ? y.tier : 9;
     if (tx != ty) return tx < ty;
     return resources_.frequency(a, company) > resources_.frequency(b, company);
@@ -735,87 +792,30 @@ Json Engine::cmdLibrary(const Json& r, int date) {
   return Json::object().set("ok", true).set("total", static_cast<int>(rows.size())).set("rows", list);
 }
 
-Json Engine::cmdFacets(int date) {
-  const int today = clock_.day(date);
+Json Engine::cmdFacets(int) {
   Json patterns = Json::array();
   for (const Pattern& p : resources_.patterns()) {
     patterns.push(Json::object().set("slug", p.slug).set("name", p.name).set("algo", p.algorithm));
   }
-  Json decks = Json::array();
-  for (const Deck& d : resources_.decks()) {
-    int seen = 0, retired = 0, dueNow = 0;
-    for (int i : d.cards) {
-      seen += states_[i].attempts > 0;
-      retired += states_[i].track == Track::Retired;
-      dueNow += isDue(states_[i], today);
-    }
-    bool off = find(settings_.decksOff.begin(), settings_.decksOff.end(), d.slug) != settings_.decksOff.end();
-    decks.push(Json::object().set("slug", d.slug).set("title", d.title).set("cards", static_cast<int>(d.cards.size()))
-                   .set("seen", seen).set("retired", retired).set("due", dueNow).set("off", off));
-  }
   Json companies = Json::array();
   for (const Company& c : resources_.companies()) companies.push(Json::object().set("slug", c.slug).set("name", c.name));
-  return Json::object().set("ok", true).set("patterns", patterns).set("decks", decks)
+  return Json::object().set("ok", true).set("patterns", patterns)
       .set("companies", companies).set("questions", static_cast<int>(resources_.questions().size()));
 }
 
-Json Engine::cmdSession(const Json& r, int date) {
-  /*
-  Study one deck or pattern on demand, the way you would open a set on a
-  flashcard site. Due cards first, then cards you have not seen.
-  */
-  const string deck = r["deck"].asStr();
-  const int pattern = r.has("pattern") ? resources_.patternIndex(r["pattern"].asStr()) : -1;
-  const int count = min(100, max(1, r["n"].asInt(20)));
-  const int today = clock_.day(date);
-  const auto& questions = resources_.questions();
-
-  vector<int> due, unseen;
-  for (int i = 0; i < static_cast<int>(questions.size()); ++i) {
-    const Question& q = questions[i];
-    if (!deck.empty() && q.deck != deck) continue;
-    if (pattern >= 0 && find(q.patterns.begin(), q.patterns.end(), pattern) == q.patterns.end()) continue;
-    if (deck.empty() && q.kind == Kind::Problem) continue;
-    if (isDue(states_[i], today)) due.push_back(i);
-    else if (states_[i].track == Track::New) unseen.push_back(i);
-  }
-  sort(due.begin(), due.end(), [&](int a, int b) {
-    if (states_[a].due == states_[b].due && states_[a].track == states_[b].track) return a < b;
-    return servedBefore(states_[a], states_[b], today);
-  });
-  Rng rng(mixSeed(static_cast<uint64_t>(date), 7));
-  for (int i = static_cast<int>(unseen.size()) - 1; i > 0; --i) swap(unseen[i], unseen[rng.below(i + 1)]);
-
-  Json items = Json::array();
-  int added = 0;
-  auto add = [&](const vector<int>& list, const char* slot) {
-    for (int i : list) {
-      if (added >= count) return;
-      Json v = view(i, date);
-      v.set("slot", slot).set("why", "");
-      items.push(move(v));
-      ++added;
-    }
-  };
-  add(due, "review");
-  add(unseen, "new");
-  return Json::object().set("ok", true).set("items", items);
-}
-
 Json Engine::cmdMock(const Json& r, int date) {
-  // New faces only, no labels shown, one clock. The UI runs the timer.
+  // New problems only, from the section you are working in, no labels shown, one clock. The UI runs the timer.
   const int today = clock_.day(date);
   const Profile p = profile(today);
   vector<char> taken = takenSet();
   // The queue's picks stay out of the mock, but your reviews are irrelevant here.
   Rng rng(mixSeed(static_cast<uint64_t>(date), 500 + static_cast<uint64_t>(r["roll"].asInt())));
-  RecommendContext context = contextFor(Lane::Code, date, p, taken);
-  context.seeds.clear();          // no sibling priming: a mock points nowhere
-  context.waiting.clear();        // nor does what is waiting in your queue steer it
-  context.slotOffset = 1;         // Weak first, then Wildcard
+  RecommendContext context = contextFor(section(), date, p, taken);
+  context.waiting.clear();        // what is waiting in your queue doesn't steer a mock
+  context.slotOffset = 0;         // Weak first, then Wildcard
   context.mock = true;            // a real interview doesn't follow your coach
   Json items = Json::array();
-  for (const Pick& pick : recommend(Lane::Code, MOCK_PROBLEMS, context, rng)) {
+  for (const Pick& pick : recommend(MOCK_PROBLEMS, context, rng)) {
     Json v = view(pick.question, date);
     v.set("slot", pick.badge()).set("why", pick.why);
     items.push(move(v));
@@ -838,7 +838,6 @@ Json Engine::cmdInsights(int date) {
   vector<int> seen(patterns.size(), 0), total(patterns.size(), 0);
   for (size_t i = 0; i < resources_.questions().size(); ++i) {
     const Question& q = resources_.questions()[i];
-    if (q.kind != Kind::Problem) continue;
     for (int p : q.patterns) {
       if (p >= static_cast<int>(patterns.size())) continue;
       ++total[p];
@@ -867,7 +866,6 @@ Json Engine::cmdInsights(int date) {
     rows.push(Json::object().set("slug", patterns[i].slug).set("name", patterns[i].name)
                   .set("attempts", s.attempts).set("mastery", round(s.mastery() * 100) / 100)
                   .set("cold", evidence(s.cold)).set("review", evidence(s.review))
-                  .set("drill", evidence(s.drill)).set("flash", evidence(s.flash))
                   .set("memorizing", s.hasMemorizeSignal()).set("rating", static_cast<int>(lround(s.rating)))
                   .set("codeRating", static_cast<int>(lround(s.codeRating)))
                   .set("startOverStep", s.startOverStep).set("seen", seen[i]).set("total", total[i]));
@@ -875,7 +873,7 @@ Json Engine::cmdInsights(int date) {
 
   /*
   What your judged code shows most: each flaw, and the thinking side. Empty
-  until the coach has judged code or you have missed a drill card.
+  until the coach has judged code or you have gone over a time box.
   */
   const auto share = p.needShare();
   vector<int> needed;
@@ -929,27 +927,22 @@ Json Engine::cmdInsights(int date) {
           patterns[i].name + ": " + to_string(review) + "% on reviews, " + to_string(cold) +
           "% on new faces. You may be memorizing answers."));
     }
-    const double know = s.flash.rate();
-    if (s.flash.total >= 1.0 && s.cold.total >= MEMORIZE_MIN_EVIDENCE && know - s.cold.rate() >= MEMORIZE_MIN_GAP) {
-      notes.push(Json::object().set("kind", "explain").set("text",
-          patterns[i].name + ": " + to_string(static_cast<int>(round(know * 100))) +
-          "% on cards, " + to_string(cold) + "% coding it cold. The idea is there, the code is not."));
-    }
   }
+  const auto graded = count_if(events_.begin(), events_.end(), [](const Event& e) { return e.id != TOP150_RESET_ID; });
   return Json::object().set("ok", true).set("patterns", rows).set("needs", needs).set("notes", notes)
-      .set("graded", static_cast<int>(events_.size())).set("rating", ratingView(p));
+      .set("graded", static_cast<int>(graded)).set("rating", ratingView(p));
 }
 
 /*
 Where you stand, for the top of Today: your two ratings, and how the next new
-problems are shared among the patterns. Like "recommend" it is a dry run and
+problems of the section you are working in are shared among the patterns. Like "recommend" it is a dry run and
 changes nothing. The shares come from the picker itself (patternOdds), so
 what is shown can't drift from what is picked.
 */
 Json Engine::cmdStanding(int date) {
   const Profile p = profile(clock_.day(date));
   vector<char> taken = takenSet();
-  const RecommendContext context = contextFor(Lane::Code, date, p, taken);
+  const RecommendContext context = contextFor(section(), date, p, taken);
   const auto& patterns = resources_.patterns();
 
   vector<PatternOdds> odds = patternOdds(context);
@@ -1025,7 +1018,7 @@ Json Engine::cmdSimilar(const Json& r, int date) {
 
   vector<pair<double, int>> scored;
   for (int i = 0; i < static_cast<int>(questions.size()); ++i) {
-    if (i == index || questions[i].kind != questions[index].kind) continue;
+    if (i == index) continue;
     if (unseenOnly && states_[i].attempts > 0) continue;
     if (!settings_.premium && questions[i].premium) continue;
     double s = resources_.similarity(index, i);
@@ -1046,8 +1039,8 @@ Json Engine::cmdExplain(const Json& r) {
   const string& id = r["id"].asStr();
   const int index = resources_.indexOf(id);
   if (index < 0) return failure("unknown question: " + id);
-  const Schedule& schedule = scheduleOf(index);
-  CardState s;
+  const Schedule& schedule = PROBLEM_SCHEDULE;
+  ProblemState s;
   Json steps = Json::array();
   for (const Event& e : events_) {
     if (e.id != id) continue;
@@ -1066,13 +1059,10 @@ Json Engine::cmdExplain(const Json& r) {
 }
 
 Json Engine::cmdSimulate(const Json& r) {
-  /*
-  Walks a problem through a list of clicks, each done the day it falls due, or
-  a card with "kind":"card". "id" picks whose extra days to draw.
-  */
-  const Schedule& schedule = r["kind"].asStr() == "card" ? CARD_SCHEDULE : PROBLEM_SCHEDULE;
+  // Walks a problem through a list of clicks, each done the day it falls due. "id" picks whose extra days to draw.
+  const Schedule& schedule = PROBLEM_SCHEDULE;
   const uint64_t seed = seedOf(r["id"].asStr());
-  CardState s;
+  ProblemState s;
   int day = 1;
   Json steps = Json::array();
   for (const Json& c : r["clicks"].items()) {
@@ -1110,14 +1100,14 @@ Json Engine::cmdRules() {
       table.set(tracks[t], Json::object().set("b", moveName(schedule.rules[t][0])).set("y", moveName(schedule.rules[t][1]))
                                .set("r", moveName(schedule.rules[t][2])));
     }
-    return Json::object().set("checks", checks).set("rules", table).set("blueAfterLast", schedule.blueAfterLast);
+    return Json::object().set("checks", checks).set("rules", table);
   };
   return Json::object().set("ok", true)
-      .set("problems", described(PROBLEM_SCHEDULE)).set("cards", described(CARD_SCHEDULE))
+      .set("problems", described(PROBLEM_SCHEDULE))
       .set("clock", settings_.clock == ClockMode::CalendarDays ? "calendar" : "study")
       .set("rollover", DAY_ROLLOVER_HOUR)
       .set("codeCap", settings_.codeCap).set("codeNew", settings_.codeNew).set("codeReviews", settings_.codeReviews)
-      .set("cardCap", settings_.cardCap).set("cardNew", settings_.cardNew)
+      .set("section", settings_.section)
       .set("judgementsFile", JUDGEMENTS_FILE).set("oldJudgementsFile", OLD_JUDGEMENTS_FILE)
       .set("lastReviewFile", LAST_REVIEW_FILE);
 }
@@ -1130,6 +1120,10 @@ Json Engine::cmdSettings(const Json& r, int date) {
     if (s.has("interviewDate") && !interview.empty() && (interview.size() != 10 || dateFromNow(interview) < 0)) {
       return failure("interviewDate must look like 2026-12-15, or be empty for none.");
     }
+    const string& chosen = s["section"].asStr();
+    if (s.has("section") && chosen != SECTION_CODE && chosen != SECTION_TOP150) {
+      return failure(string("section must be ") + SECTION_CODE + " or " + SECTION_TOP150 + ".");
+    }
     bool changed = false;
     auto setInt = [&](const char* key, int low, int high, int& field) {
       if (!s.has(key)) return;
@@ -1140,17 +1134,10 @@ Json Engine::cmdSettings(const Json& r, int date) {
     setInt("codeCap", 1, 50, settings_.codeCap);
     setInt("codeNew", 0, 20, settings_.codeNew);
     setInt("codeReviews", 0, 50, settings_.codeReviews);
-    setInt("cardCap", 1, 200, settings_.cardCap);
-    setInt("cardNew", 0, 100, settings_.cardNew);
     if (s.has("company")) { settings_.company = s["company"].asStr(); changed = true; }
     if (s.has("premium")) { settings_.premium = s["premium"].asBool(false); changed = true; }
     if (s.has("clock")) {
       settings_.clock = s["clock"].asStr() == "calendar" ? ClockMode::CalendarDays : ClockMode::StudyDays;
-      changed = true;
-    }
-    if (s.has("decksOff")) {
-      settings_.decksOff.clear();
-      for (const Json& d : s["decksOff"].items()) settings_.decksOff.push_back(d.asStr());
       changed = true;
     }
     if (s.has("interviewDate") && interview != settings_.interviewDate) {
@@ -1159,17 +1146,21 @@ Json Engine::cmdSettings(const Json& r, int date) {
     }
     if (changed) {
       rebuild();
-      plan_.date = -1;  // rebuilt on the next "today", keeping what is done and the new faces still waiting
+      // Both rebuilt on their next "today", keeping what is done and the new problems still waiting.
+      plan_.code.date = plan_.top150.date = -1;
+      dirty_ = true;
+    }
+    // Changing section rebuilds nothing: each queue is as you left it, and the one you turn to catches up to today.
+    if (s.has("section") && chosen != settings_.section) {
+      settings_.section = chosen;
       dirty_ = true;
     }
   }
-  Json off = Json::array();
-  for (const auto& d : settings_.decksOff) off.push(d);
   Json settings = Json::object()
       .set("codeCap", settings_.codeCap).set("codeNew", settings_.codeNew).set("codeReviews", settings_.codeReviews)
-      .set("cardCap", settings_.cardCap).set("cardNew", settings_.cardNew)
+      .set("section", settings_.section)
       .set("clock", settings_.clock == ClockMode::CalendarDays ? "calendar" : "study")
-      .set("company", settings_.company).set("premium", settings_.premium).set("decksOff", off)
+      .set("company", settings_.company).set("premium", settings_.premium)
       .set("interviewDate", settings_.interviewDate);
   // Today's point on the curve, so a front end can show what the date does.
   const double share = date >= 0 ? exploreToday(date) : -1;
@@ -1183,25 +1174,15 @@ Json Engine::cmdHide(const Json& r, int date) {
   if (index < 0) return failure("unknown question: " + id);
   hidden_.insert(id);
   ensurePlan(date);
-  const Lane lane = resources_.questions()[index].kind == Kind::Problem ? Lane::Code : Lane::Cards;
-  auto& items = lane == Lane::Code ? plan_.code : plan_.cards;
+  const Lane lane = laneOf(index);
+  auto& items = plan_.of(lane).items;
   auto it = find_if(items.begin(), items.end(), [&](const PlanItem& item) { return item.id == id; });
   if (it != items.end()) {
     const size_t position = static_cast<size_t>(it - items.begin());
     items.erase(it);
-    // Fill the hole with another new face in the same place.
-    plan_.pulls += 1;
-    const int today = clock_.day(date);
-    const Profile p = profile(today);
-    vector<char> taken = takenSet();
-    Rng rng(mixSeed(static_cast<uint64_t>(date), 100 + static_cast<uint64_t>(plan_.pulls)));
-    RecommendContext context = contextFor(lane, date, p, taken);
-    context.slotOffset = today + plan_.pulls;
-    auto picks = recommend(lane, 1, context, rng);
-    if (!picks.empty()) {
-      const Question& q = resources_.questions()[picks[0].question];
-      items.insert(items.begin() + static_cast<long>(position), PlanItem{q.id, picks[0].badge(), picks[0].why});
-    }
+    // Fill the hole with another new problem in the same place.
+    const vector<PlanItem> fresh = drawNew(lane, date, 1);
+    if (!fresh.empty()) items.insert(items.begin() + static_cast<long>(position), fresh[0]);
   }
   dirty_ = true;
   return cmdToday(date);
@@ -1227,7 +1208,7 @@ Json Engine::cmdImport(const Json& r) {
   }
   if (added) {
     rebuild();
-    plan_.date = -1;  // rebuilt on the next "today", keeping the new faces still waiting
+    plan_.code.date = plan_.top150.date = -1;  // rebuilt on their next "today", keeping the new problems still waiting
     dirty_ = true;
   }
   return Json::object().set("ok", true).set("added", added).set("skipped", skipped);
@@ -1235,14 +1216,14 @@ Json Engine::cmdImport(const Json& r) {
 
 Json Engine::cmdRecommend(const Json& r, int date) {
   // A dry run: shows what would be picked and changes nothing.
-  const Lane lane = r["lane"].asStr() == "cards" ? Lane::Cards : Lane::Code;
+  const Lane lane = !r.has("lane") ? section() : r["lane"].asStr() == SECTION_TOP150 ? Lane::Top150 : Lane::Code;
   const int today = clock_.day(date);
   const Profile p = profile(today);
   vector<char> taken = takenSet();
   Rng rng(mixSeed(static_cast<uint64_t>(date), 900 + static_cast<uint64_t>(r["roll"].asInt())));
   RecommendContext context = contextFor(lane, date, p, taken);
   Json rows = Json::array();
-  for (const Pick& pick : recommend(lane, min(50, max(1, r["n"].asInt(5))), context, rng)) {
+  for (const Pick& pick : pickNew(lane, min(50, max(1, r["n"].asInt(5))), context, rng)) {
     Json v = view(pick.question, date);
     v.set("slot", pick.badge()).set("why", pick.why);
     rows.push(move(v));
@@ -1266,7 +1247,6 @@ Json Engine::cmdAttempt(const Json& r, int date) {
   const int index = resources_.indexOf(id);
   if (index < 0) return failure("unknown question: " + id);
   const Question& q = resources_.questions()[index];
-  if (q.kind != Kind::Problem) return failure(id + " is a card. Attempts are for coding problems.");
 
   const string& code = r["code"].asStr();
   if (code.find_first_not_of(" \t\r\n") == string::npos) return failure("Nothing to save, the code is empty.");
@@ -1324,91 +1304,6 @@ Json Engine::cmdAttempt(const Json& r, int date) {
                        (lines == 1 ? " line, on " : " lines, on ") + q.title + ".");
 }
 
-/*
-── Code diff for typed drills ────────────────────────────────────────────
-Compares tokens, so spacing and line breaks never count against you.
-*/
-
-static string stripComments(const string& code) {
-  string out;
-  for (size_t i = 0; i < code.size(); ++i) {
-    if (code[i] == '/' && i + 1 < code.size() && code[i + 1] == '/') {
-      while (i < code.size() && code[i] != '\n') ++i;
-      out += '\n';
-    } else if (code[i] == '/' && i + 1 < code.size() && code[i + 1] == '*') {
-      i += 2;
-      while (i + 1 < code.size() && !(code[i] == '*' && code[i + 1] == '/')) ++i;
-      ++i;
-    } else {
-      out += code[i];
-    }
-  }
-  return out;
-}
-
-static vector<string> tokenize(const string& code) {
-  vector<string> tokens;
-  const string text = stripComments(code);
-  auto isWord = [](unsigned char c) { return isalnum(c) || c == '_'; };
-  for (size_t i = 0; i < text.size();) {
-    const unsigned char c = static_cast<unsigned char>(text[i]);
-    if (isspace(c)) { ++i; continue; }
-    if (isWord(c)) {
-      size_t j = i;
-      while (j < text.size() && isWord(static_cast<unsigned char>(text[j]))) ++j;
-      tokens.push_back(text.substr(i, j - i));
-      i = j;
-    } else {
-      tokens.push_back(string(1, text[i]));
-      ++i;
-    }
-  }
-  return tokens;
-}
-
-Json Engine::cmdDiff(const Json& r) {
-  vector<string> typed = tokenize(r["typed"].asStr());
-  vector<string> reference = tokenize(r["reference"].asStr());
-  if (typed.size() > 3000) typed.resize(3000);
-  if (reference.size() > 3000) reference.resize(3000);
-  const size_t n = typed.size(), m = reference.size();
-
-  // Longest common subsequence over tokens.
-  vector<vector<uint16_t>> lcs(n + 1, vector<uint16_t>(m + 1, 0));
-  for (size_t i = n; i-- > 0;) {
-    for (size_t j = m; j-- > 0;) {
-      lcs[i][j] = typed[i] == reference[j] ? static_cast<uint16_t>(lcs[i + 1][j + 1] + 1)
-                                           : max(lcs[i + 1][j], lcs[i][j + 1]);
-    }
-  }
-
-  // Walk it, merging runs. Status 0 = match, 1 = you missed it, 2 = you added it.
-  Json ops = Json::array();
-  string run;
-  int runStatus = -1;
-  auto emit = [&](const string& token, int status) {
-    if (status != runStatus && runStatus >= 0) {
-      ops.push(Json::object().set("s", runStatus).set("t", run));
-      run.clear();
-    }
-    runStatus = status;
-    if (!run.empty()) run += ' ';
-    run += token;
-  };
-  size_t i = 0, j = 0;
-  while (i < n || j < m) {
-    if (i < n && j < m && typed[i] == reference[j]) { emit(typed[i], 0); ++i; ++j; }
-    else if (j < m && (i == n || lcs[i][j + 1] >= lcs[i + 1][j])) { emit(reference[j], 1); ++j; }
-    else { emit(typed[i], 2); ++i; }
-  }
-  if (runStatus >= 0) ops.push(Json::object().set("s", runStatus).set("t", run));
-
-  const double score = n + m == 0 ? 0 : 2.0 * lcs[0][0] / static_cast<double>(n + m);
-  const char* suggest = score >= 0.999 ? "b" : score >= 0.9 ? "y" : "r";
-  return Json::object().set("ok", true).set("score", round(score * 1000) / 1000)
-      .set("suggest", suggest).set("ops", ops);
-}
-
 // ── The one door ──────────────────────────────────────────────────────────
 
 string Engine::call(string_view request) {
@@ -1436,10 +1331,10 @@ string Engine::call(string_view request) {
   else if (cmd == "more") response = needsDateAnd(&Engine::cmdMore);
   else if (cmd == "grade") response = needsDateAnd(&Engine::cmdGrade);
   else if (cmd == "undo") response = cmdUndo(r);
-  else if (cmd == "card") response = needsDateAnd(&Engine::cmdCard);
+  else if (cmd == "top150-reset") response = needsDate(&Engine::cmdTop150Reset);
+  else if (cmd == "problem") response = needsDateAnd(&Engine::cmdProblem);
   else if (cmd == "library") response = needsDateAnd(&Engine::cmdLibrary);
   else if (cmd == "facets") response = needsDate(&Engine::cmdFacets);
-  else if (cmd == "session") response = needsDateAnd(&Engine::cmdSession);
   else if (cmd == "mock") response = needsDateAnd(&Engine::cmdMock);
   else if (cmd == "insights") response = needsDate(&Engine::cmdInsights);
   else if (cmd == "standing") response = needsDate(&Engine::cmdStanding);
@@ -1451,7 +1346,6 @@ string Engine::call(string_view request) {
   else if (cmd == "hide") response = needsDateAnd(&Engine::cmdHide);
   else if (cmd == "import") response = cmdImport(r);
   else if (cmd == "recommend") response = needsDateAnd(&Engine::cmdRecommend);
-  else if (cmd == "diff") response = cmdDiff(r);
   else if (cmd == "attempt") response = needsDateAnd(&Engine::cmdAttempt);
   else if (cmd == "overview") response = needsDateAnd(&Engine::cmdOverview);
   else if (cmd == "pending") response = needsDateAnd(&Engine::cmdPending);

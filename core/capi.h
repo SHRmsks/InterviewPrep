@@ -19,7 +19,7 @@
 extern "C" {
 #endif
 
-/* Loads the resources: every problem, card and drill. Returns the question count, or -1. */
+/* Loads the resources: every problem. Returns the question count, or -1. */
 INTERVIEWPREP_EXPORT(interviewprep_load_resources) int interviewprep_load_resources(const char* json);
 
 /* Loads saved progress. Returns 0 on success, -1 otherwise. */

@@ -28,7 +28,9 @@ A review adds a quarter of that. The app sees only the grades and the coach's
 labels. The hidden ratings are there to score the outcome.
 
 The settings are the ones in daily use: any company, 4 new problems, a queue
-of 8, 3 reviews a day. No cards are graded.
+of 8, 3 reviews a day. The learner works in the ordinary section, "code": every
+problem that isn't on the Top Interview 150 list. That list's own section stays
+blocked the whole time, and none of its problems is ever graded.
 
 Usage: sim_recommender [resources.json] [learners]
 */
@@ -50,7 +52,7 @@ using namespace interviewprep;
 
 static const int DAYS = 90;
 static const int LEARNERS = 20;               // each has its own luck
-static const char* const SETTINGS = R"({"settings":{"company":"","codeNew":4,"codeCap":8,"codeReviews":3}})";
+static const char* const SETTINGS = R"({"settings":{"section":"code","company":"","codeNew":4,"codeCap":8,"codeReviews":3}})";
 
 static const double STRONG = 1900;            // the hidden working-code rating of most patterns
 static const double WEAK_BEHIND = 450;        // how far below it the weak ones start
@@ -120,13 +122,13 @@ static Outcome runLearner(const string& resources, const vector<PatternAsked>& p
     for (const Json& item : today["code"]["items"].items()) {
       const string& id = item["id"].asStr();
       const string& slot = item["slot"].asStr();
-      const Json card = ask(engine, Json::object().set("cmd", "card").set("id", id).set("now", now))["card"];
-      const auto& its = card["patterns"].items();
+      const Json shown = ask(engine, Json::object().set("cmd", "problem").set("id", id).set("now", now))["problem"];
+      const auto& its = shown["patterns"].items();
       const string main = its.empty() ? "" : its[0]["slug"].asStr();
       const bool weak = isWeak(main);
-      const int attempts = card["attempts"].asInt();
-      const double problem = card["rating"].asInt();
-      const string level = card["level"].asStr();
+      const int attempts = shown["attempts"].asInt();
+      const double problem = shown["rating"].asInt();
+      const string level = shown["level"].asStr();
 
       if (slot == "review") {
         ++out.reviews;

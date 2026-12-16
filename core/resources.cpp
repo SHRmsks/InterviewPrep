@@ -38,18 +38,10 @@ int Resources::load(string_view text, string* error) {
   }
   for (const Json& t : root["tags"].items()) tags_.push_back(t.asStr());
   for (const Json& c : root["companies"].items()) companies_.push_back({c["slug"].asStr(), c["name"].asStr()});
-  for (const Json& d : root["decks"].items()) {
-    Deck deck;
-    deck.slug = d["slug"].asStr();
-    deck.title = d["title"].asStr();
-    decks_.push_back(move(deck));
-  }
 
   // Problems use short keys because there are thousands of them.
   for (const Json& j : root["problems"].items()) {
     Question q;
-    q.kind = Kind::Problem;
-    q.deck = "leetcode";
     q.number = j["n"].asInt();
     q.id = "lc" + to_string(q.number);
     q.title = j["t"].asStr();
@@ -59,6 +51,7 @@ int Resources::load(string_view text, string* error) {
     q.freq = j["f"].asNum();
     q.premium = j["x"].asInt() != 0;
     q.tier = j["k"].asInt();
+    q.top150 = j["i"].asInt();
     for (const Json& v : j["p"].items()) q.patterns.push_back(v.asInt());
     for (const Json& v : j["u"].items()) {
       const int topic = v.asInt(-1);
@@ -86,22 +79,6 @@ int Resources::load(string_view text, string* error) {
     questions_.push_back(move(q));
   }
 
-  for (const Json& j : root["cards"].items()) {
-    Question q;
-    q.id = j["id"].asStr();
-    q.kind = j["type"].asStr() == "drill" ? Kind::Drill : Kind::Flash;
-    q.deck = j["deck"].asStr();
-    q.title = j["q"].asStr();
-    q.qcode = j["qcode"].asStr();
-    q.answer = j["a"].asStr();
-    q.code = j["code"].asStr();
-    q.bug = j["bug"].asStr();
-    q.skill = j["skill"].asStr();
-    q.level = j["level"].asInt(2);
-    for (const Json& v : j["patterns"].items()) q.patterns.push_back(v.asInt());
-    questions_.push_back(move(q));
-  }
-
   // Everything after this point may index patterns_ by these values.
   const int patternCount = static_cast<int>(patterns_.size());
   for (Question& q : questions_) {
@@ -116,19 +93,15 @@ int Resources::load(string_view text, string* error) {
   for (int i = 0; i < static_cast<int>(questions_.size()); ++i) {
     Question& q = questions_[i];
     byId_[q.id] = i;
-    if (q.kind == Kind::Problem) {
-      if (!q.patterns.empty()) {
-        patterns_[q.patterns[0]].problems.push_back(i);
-        share[q.patterns[0]] += q.freq;
-      }
-      for (int p : q.patterns) patterns_[p].anyProblems.push_back(i);
-      for (int t : q.topics) topics_[t].problems.push_back(i);
-    } else {
-      for (int p : q.patterns) patterns_[p].cards.push_back(i);
-      int d = deckIndex(q.deck);
-      if (d >= 0) decks_[d].cards.push_back(i);
+    if (!q.patterns.empty()) {
+      patterns_[q.patterns[0]].problems.push_back(i);
+      share[q.patterns[0]] += q.freq;
     }
+    for (int p : q.patterns) patterns_[p].anyProblems.push_back(i);
+    for (int t : q.topics) topics_[t].problems.push_back(i);
+    if (q.top150 > 0) top150_.push_back(i);
   }
+  sort(top150_.begin(), top150_.end(), [&](int a, int b) { return questions_[a].top150 < questions_[b].top150; });
 
   /*
   Square root so that a very common pattern matters more than a rare one
@@ -216,13 +189,6 @@ int Resources::patternIndex(const string& slug) const {
 int Resources::topicIndex(const string& slug) const {
   for (size_t i = 0; i < topics_.size(); ++i) {
     if (topics_[i].slug == slug) return static_cast<int>(i);
-  }
-  return -1;
-}
-
-int Resources::deckIndex(const string& slug) const {
-  for (size_t i = 0; i < decks_.size(); ++i) {
-    if (decks_[i].slug == slug) return static_cast<int>(i);
   }
   return -1;
 }

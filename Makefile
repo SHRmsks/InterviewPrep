@@ -3,7 +3,7 @@
 #   make cli        command-line tool, build/interviewprep
 #   make test       rule tests under memory and undefined-behavior checks, then the MCP server
 #   make sim        run made-up learners through the queue, to see what a rule change does
-#   make resources  data/resources.json from the labels and decks
+#   make resources  data/resources.json from the labels and the Top Interview 150 list
 #   make wasm       the C++ core for the website, web/core.wasm
 #   make web        the website, one self-contained file, dist/interviewprep.html
 #   make mac        the Mac app, dist/InterviewPrep.app. Checks this Mac first.
@@ -50,7 +50,7 @@ sim: build/sim_recommender data/resources.json
 
 resources: data/resources.json
 
-data/resources.json: scripts/build_resources.py $(wildcard data/decks/*.json) data/curated.json $(wildcard data/problem_notes.json) \
+data/resources.json: scripts/build_resources.py data/top_interview_150.json data/curated.json $(wildcard data/problem_notes.json) \
                     $(wildcard data/topics.json data/topic_labels.json)
 	python3 -I scripts/build_resources.py
 

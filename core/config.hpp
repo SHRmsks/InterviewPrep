@@ -7,10 +7,10 @@ value, then:
 
     make test             the rule tests tell you what you changed
     ./build/interviewprep rules              prints the live rule table
-    ./build/interviewprep simulate r,b,b,b   walks a card through the rules
+    ./build/interviewprep simulate r,b,b,b   walks a problem through the rules
     make web mac          rebuilds both apps from this same file
 
-Your grades are stored as a plain log of clicks and every card's state is
+Your grades are stored as a plain log of clicks and every problem's state is
 recomputed from that log, so changing a rule here never loses data. Old
 clicks are simply re-read under the new rule.
 ═══════════════════════════════════════════════════════════════════════════
@@ -39,13 +39,11 @@ The extra days are drawn from the question and how many times it has been
 graded, so the same log always gives the same dates. Problems learned on the
 same day still come back on different days.
 
-Coding problems, the schedule chosen on 2026-11-08:
+The schedule chosen on 2026-11-08:
 
    Clean first try   one check after 10 to 20 days, then gone
    Needed a hint     one check after 5 to 10 days, then gone
    Missed            checks after 1 to 4 and 5 to 10 days, then gone
-
-Cards keep the fixed gaps they always had.
 ───────────────────────────────────────────────────────────────────────────
 */
 
@@ -58,25 +56,19 @@ inline constexpr Gap PROBLEM_RED_CHECKS[]    = {{1, 3}, {5, 5}};
 inline constexpr Gap PROBLEM_YELLOW_CHECKS[] = {{5, 5}};
 inline constexpr Gap PROBLEM_BLUE_CHECKS[]   = {{10, 10}};
 
-inline constexpr Gap CARD_RED_CHECKS[]    = {{1, 0}, {3, 0}, {7, 0}};   // three Blues → first real Blue
-inline constexpr Gap CARD_YELLOW_CHECKS[] = {{3, 0}, {7, 0}};           // two Blues   → first real Blue
-inline constexpr Gap CARD_BLUE_CHECKS[]   = {{7, 0}, {15, 0}};          // two Blues   → retired for good
-
 /*
 ───────────────────────────────────────────────────────────────────────────
 3. WHAT A CLICK DOES
 
-   Advance   the next check of this track. Past the last one a problem is
-             gone; a card's Red or Yellow becomes a first real Blue, and a
-             card's Blue retires.
-   Repeat    same check again after the same gap
+   Advance   the next check of this track. Past the last one the problem is
+             gone.
    ToRed     back to the first Red check
    ToYellow  back to the first Yellow check
-   ToBlue    first real Blue
+   ToBlue    the one check of a clean first try
    Stay      nothing changes
 
-For a problem, any check you can't do at all starts the missed routine over,
-and one that needs a hint starts the hint routine over.
+Any check you can't do at all starts the missed routine over, and one that
+needs a hint starts the hint routine over.
 
 The coach can only add checks. On the check that would retire a problem, a
 coach grade stricter than yours keeps it going, as if you had clicked that
@@ -86,7 +78,7 @@ To change a behavior, change one cell.
 ───────────────────────────────────────────────────────────────────────────
 */
 
-enum class Move { Advance, Repeat, ToRed, ToYellow, ToBlue, Stay };
+enum class Move { Advance, ToRed, ToYellow, ToBlue, Stay };
 
 //                                             click Blue     click Yellow     click Red
 inline constexpr Move PROBLEM_RULES[5][3] = {
@@ -97,21 +89,13 @@ inline constexpr Move PROBLEM_RULES[5][3] = {
     /* Retired */ {Move::Stay,    Move::ToYellow, Move::ToRed},
 };
 
-inline constexpr Move CARD_RULES[5][3] = {
-    /* New     */ {Move::ToBlue,  Move::ToYellow, Move::ToRed},
-    /* Red     */ {Move::Advance, Move::Repeat,   Move::ToRed},
-    /* Yellow  */ {Move::Advance, Move::ToRed,    Move::ToRed},
-    /* Blue    */ {Move::Advance, Move::ToYellow, Move::ToRed},
-    /* Retired */ {Move::Stay,    Move::ToYellow, Move::ToRed},
-};
-
 /*
 ───────────────────────────────────────────────────────────────────────────
 4. THE CLOCK
 
-   StudyDays     A calendar day counts only if you graded at least one card
+   StudyDays     A calendar day counts only if you graded at least one problem
                  on it. Skip a day and nothing moves, as if it never existed.
-   CalendarDays  Every calendar day counts. Missed cards still roll forward
+   CalendarDays  Every calendar day counts. Missed checks still roll forward
                  with no penalty, but they pile up while you are away.
 
 A "day" starts at this hour, so a 1 AM session belongs to the night before.
@@ -127,26 +111,60 @@ inline constexpr int DAY_ROLLOVER_HOUR = 4;
 ───────────────────────────────────────────────────────────────────────────
 5. THE BOUNDED DAILY QUEUE
 
-Two lanes, because a coding problem costs 30 minutes and a card costs 20
-seconds. Each lane holds at most CAP items a day. Whatever does not fit
-rolls to the next day with no penalty and keeps its place in line.
+Two sections, and you choose which one you are working in (SECTION, in the
+app's settings or at the top of Today):
 
-NEW is how many new faces you get on a normal day. NEW_MIN is the floor:
-even when reviews overflow, that many slots stay reserved for new faces,
-so reviews can never fully crowd out cold practice.
+   top150   LeetCode's Top Interview 150 study plan, and nothing else. The
+            solid ground.
+   code     Every other problem.
 
-REVIEWS is the most coding checks a day's queue holds. Checks beyond it wait,
-misses first, and keep their place in line. You can still pull them in by
-asking for more. Cards have no such limit.
+A problem belongs to exactly one of them, so they never hand out the same
+problem. Both follow the same rules: the same checks (section 2), the same
+picker (section 7), the same CAP, NEW and REVIEWS below. Your ratings and
+your profile are one, built from every grade in either.
 
-A new face stays in the queue until you grade it or hide it, from one day
-to the next and through a change of settings. The ones waiting take the
-day's NEW slots first, so fresh picks only fill what is left and skipped
-days never pile up. Any beyond NEW are ones you pulled yourself: they stay
-on top of CAP and never push a review out.
+Only the section you chose moves. The other is blocked: its queue stays
+exactly as you left it, nothing new is picked for it, and its checks wait
+with no penalty for as long as you stay away. You can still grade any
+problem from the library.
+
+The queue holds at most CAP problems a day. Whatever does not fit rolls to
+the next day with no penalty and keeps its place in line.
+
+NEW is how many new problems you get on a normal day. NEW_MIN is the floor:
+even when reviews overflow, that many slots stay reserved for new ones, so
+reviews can never fully crowd out cold practice.
+
+REVIEWS is the most checks a day's queue holds. Checks beyond it wait, misses
+first, and keep their place in line. You can still pull them in by asking for
+more.
+
+A new problem stays in the queue until you grade it or hide it, from one day
+to the next and through a change of settings. The ones waiting take the day's
+NEW slots first, so fresh picks only fill what is left and skipped days never
+pile up. Any beyond NEW are ones you pulled yourself: they stay on top of CAP
+and never push a review out.
 
 CAP, NEW and REVIEWS can be changed in the app's settings. These are the
 defaults.
+
+Going over the Top Interview 150. A problem of the list is gone over once you
+have graded it in the current pass, however it went. The first pass counts
+every grade you ever gave, so problems you did before the list existed are
+already gone over. When every problem is gone over (hidden ones aside), you
+can reset: that starts the next pass, where all of them count as not done
+again and are handed out afresh by the same picker. Nothing is forgotten: the
+grades, your ratings and the coach's judgements stay, and a problem met again
+follows the click table from where it stood, so one that was gone for good
+stays gone on a clean solve and comes back for checks on a miss. In the
+picker (section 7) it counts as a new problem of its pattern solved lately, so
+patterns take turns in a later pass as they did in the first. Your ratings
+don't move on it: they count first tries only.
+
+A reset is one line in the log, like a grade, so undo takes it back.
+
+The list is every problem and no other, so in this section your target
+company and the Premium switch don't narrow the picks.
 ───────────────────────────────────────────────────────────────────────────
 */
 
@@ -155,28 +173,18 @@ inline constexpr int CODE_NEW = 2;
 inline constexpr int CODE_NEW_MIN = 1;
 inline constexpr int CODE_REVIEWS = 3;
 
-inline constexpr int CARD_CAP = 24;
-inline constexpr int CARD_NEW = 8;
-inline constexpr int CARD_NEW_MIN = 3;
+inline constexpr const char* SECTION_CODE = "code";
+inline constexpr const char* SECTION_TOP150 = "top150";
+inline constexpr const char* DEFAULT_SECTION = SECTION_TOP150;   // the solid ground comes first
+
+// The log line a reset writes. It names no problem, so nothing mistakes it for a grade.
+inline constexpr const char* TOP150_RESET_ID = "#top150-reset";
+
+// The progress file's version. Version 3 is the first without cards.
+inline constexpr int STATE_VERSION = 3;
 
 /*
-Cards are for concepts: complexity, how C++ works inside, operating systems,
-concurrency, networking, databases and system design. The decks below drill
-coding itself, which you practise on problems (section 7), so they start
-switched off. Switch one on in the app's settings and it joins the daily
-queue like any other.
-*/
-inline constexpr const char* CODING_DECKS[] = {"signals", "templates", "stl", "bugs", "edges"};
-
-/*
-The progress file's version. A file from before version 2 dates from when
-every deck started switched on, so loading one switches the coding decks off,
-once. After that the file says which decks are off and nothing is added.
-*/
-inline constexpr int STATE_VERSION = 2;
-
-/*
-Order inside the queue. Higher goes first. Every day a card waits adds AGING
+Order inside the queue. Higher goes first. Every day a check waits adds AGING
 points, so a long-waiting Blue eventually passes a fresh Red and nothing
 starves. Same idea as priority aging in an OS scheduler.
 */
@@ -245,8 +253,6 @@ seen can be memorized, so it counts for much less than a Blue on a new face.
 */
 inline constexpr double WEIGHT_COLD_PROBLEM = 1.0;
 inline constexpr double WEIGHT_REVIEW_PROBLEM = 0.35;
-inline constexpr double WEIGHT_DRILL = 0.30;
-inline constexpr double WEIGHT_FLASH = 0.15;
 
 /*
 A grade loses half its weight after this many days, so the profile tracks
@@ -286,9 +292,7 @@ the cause, not the symptom, and these decide the rest:
    misread         only when the code answers a different question than the
                    one asked. A rule they knew and left out is a case or a step
 
-`deck` is the deck whose missed cards hint at the flaw before the coach has
-judged any code (below), or nullptr when none does. Flaws don't choose cards:
-a slip is practised on a problem. `byClock` marks one the app sets itself
+A slip is practised on a problem. `byClock` marks one the app sets itself
 from your time, so the coach never names it. `level` moves the aim of a new
 coding problem, in rating points, as often as that flaw comes up on its
 pattern: speed is built on problems you can finish inside the time box. The
@@ -297,27 +301,26 @@ others leave it alone.
 struct FlawInfo {
   const char* slug;
   const char* label;
-  const char* deck;
   double level;
   bool byClock;
 };
 
 inline constexpr FlawInfo FLAWS[] = {
     // Reading the problem
-    {"misread-problem",          "Solved a different problem: the code answers another question than the one asked",       nullptr,      0,    false},
-    {"missed-edge-input",        "Didn't handle a case the problem allows: empty, one item, all equal, negatives, nothing reachable", "edges", 0, false},
+    {"misread-problem",          "Solved a different problem: the code answers another question than the one asked",      0,    false},
+    {"missed-edge-input",        "Didn't handle a case the problem allows: empty, one item, all equal, negatives, nothing reachable", 0, false},
     // Planning the steps
-    {"missing-piece",            "Left out a step the approach needs: sort first, a visited set, skipping duplicates",     "templates",  0,    false},
+    {"missing-piece",            "Left out a step the approach needs: sort first, a visited set, skipping duplicates",  0,    false},
     // Writing the code
-    {"off-by-one",               "Off by one, or wrong bounds",                                                           "bugs",       0,    false},
-    {"wrong-start-or-base-case", "Wrong start value or base case",                                                        "bugs",       0,    false},
-    {"wrong-state-update",       "Updated the wrong thing, or at the wrong time: pointer direction, window counts, marking visited", "bugs", 0, false},
-    {"wrong-condition",          "Wrong test or control flow: an inverted condition, if where else-if belongs, a stray break", "bugs",   0,    false},
-    {"overflow",                 "Overflow, or the wrong integer type",                                                   "edges",      0,    false},
-    {"library-misuse",           "C++ slip, library or language: containers, iterators, comparators, precedence, a > b > c", "stl",     0,    false},
+    {"off-by-one",               "Off by one, or wrong bounds",       0,    false},
+    {"wrong-start-or-base-case", "Wrong start value or base case",       0,    false},
+    {"wrong-state-update",       "Updated the wrong thing, or at the wrong time: pointer direction, window counts, marking visited", 0, false},
+    {"wrong-condition",          "Wrong test or control flow: an inverted condition, if where else-if belongs, a stray break",   0,    false},
+    {"overflow",                 "Overflow, or the wrong integer type",      0,    false},
+    {"library-misuse",           "C++ slip, library or language: containers, iterators, comparators, precedence, a > b > c",     0,    false},
     // Time
-    {"too-slow-approach",        "Right idea, too slow for the limits: recomputing, re-scanning, the wrong container",     "complexity", 0,    false},
-    {"slow-to-write",            "Over the time box for its difficulty",                                                  "templates",  -250, true},
+    {"too-slow-approach",        "Right idea, too slow for the limits: recomputing, re-scanning, the wrong container", 0,    false},
+    {"slow-to-write",            "Over the time box for its difficulty",  -250, true},
 };
 
 inline constexpr int FLAW_COUNT = sizeof(FLAWS) / sizeof(FLAWS[0]);
@@ -333,21 +336,8 @@ they showed up:
                           easy as a first meeting (section 7).
    finding the key step   key_step hint or missed, after seeing the pattern.
 
-Like the flaws, they show in your profile and don't choose cards. The decks
-named here are the ones whose missed cards hint at a need (below).
+Like the flaws, they show in your profile.
 */
-inline constexpr const char* SIGNALS_DECK = "signals";
-inline constexpr const char* TEMPLATES_DECK = "templates";
-inline constexpr const char* SKILL_SEES_PATTERN = "recog";
-inline constexpr const char* SKILL_KEY_STEP = "idea";
-
-/*
-Before the coach has judged any code, a missed card from one of those decks
-counts as a small sign of what it drills, on that card's patterns. Other decks
-imply nothing: a missed TLS card says nothing about how you code. Nor does any
-card imply a flaw the clock sets.
-*/
-inline constexpr double IMPLIED_FLAW_WEIGHT = 0.25;
 
 /*
 ───────────────────────────────────────────────────────────────────────────
@@ -419,25 +409,21 @@ falls back to the pull.
 How hard each new problem is, and which one it is within its pattern, comes
 after: see DIFFICULTY below.
 
-Cards and mock interviews use three other kinds, dealt in this repeating
-order:
+Mock interviews use two other kinds, dealt in turn:
 
-   Sibling   Cards only. Unseen, on a pattern of a problem you missed lately.
-   Weak      Unseen. A mock problem comes from a pattern chosen by Thompson
-             sampling on your thinking scores, so weak patterns come up often
-             and strong ones fade. A card is the one on your weakest pattern.
-   Wildcard  Unseen, from a pattern (for a card, a deck) nothing in today's
-             queue points to. You get no priming, the way a real interview
-             gives you none.
+   Weak      Unseen, from a pattern chosen by Thompson sampling on your
+             thinking scores, so weak patterns come up often and strong ones
+             fade.
+   Wildcard  Unseen, from a pattern nothing in today's queue points to. You
+             get no priming, the way a real interview gives you none.
 
-Cards come only from the decks switched on (section 5), and neither your
-flaws nor your needs choose them.
+A mock draws from the section you are working in.
 ───────────────────────────────────────────────────────────────────────────
 */
 
-enum class Slot { Sibling, Weak, Wildcard, NewPattern, NewTopic, Practice };
+enum class Slot { Weak, Wildcard, NewPattern, NewTopic, Practice };
 
-inline constexpr Slot SLOT_ORDER[] = {Slot::Sibling, Slot::Weak, Slot::Wildcard};
+inline constexpr Slot SLOT_ORDER[] = {Slot::Weak, Slot::Wildcard};
 
 inline constexpr int RECENT_DAYS = 7;
 inline constexpr double PULL_KEPT_PER_RECENT_PROBLEM = 0.5;
@@ -641,7 +627,7 @@ the model compact as it goes, so nothing ever needs a cleanup job.
 The labels are the model's judgement, not measurements, and no model is
 trained on them. The rules are set by hand in this file; the only numbers
 fitted to you are your two ratings (section 7). Your own click decides when
-cards expire, except that the coach can add a check (section 3).
+a problem's checks end, except that the coach can add one (section 3).
 ───────────────────────────────────────────────────────────────────────────
 */
 

@@ -11,10 +11,10 @@ app, and the Mac app rewrites it from memory, so a change made here would be
 lost anyway. Within profile/ it never writes the files from before 2026-11-09:
 the older judgements and the probability tables stay exactly as they were.
 
-It speaks protocol version 2026-07-28 only, the one Claude Code uses: every
-request carries its version in _meta, and nothing is remembered between
-requests. A client from before that version opens with `initialize` instead,
-and gets an error that names the version to use.
+It speaks both standard MCP (opened with `initialize`, used by Antigravity,
+Claude Desktop and most MCP clients) and stateless protocol version 2026-07-28
+(where every request carries its version in `_meta` and opens with
+`server/discover`, used by Claude Code).
 */
 
 #include "mcp.hpp"
@@ -35,6 +35,22 @@ namespace interviewprep
     constexpr const char *SERVER_VERSION = "1.0";
 
     constexpr const char *PROTOCOL_VERSION = "2026-07-28";
+    constexpr const char *CLASSIC_VERSIONS[] = {
+        "2025-11-25",
+        "2025-06-18",
+        "2025-03-26",
+        "2024-11-05",
+    };
+
+    string negotiateClassicVersion(const string &requested)
+    {
+      for (const char *supported : CLASSIC_VERSIONS)
+      {
+        if (requested == supported)
+          return requested;
+      }
+      return CLASSIC_VERSIONS[0];
+    }
 
     constexpr const char *META_VERSION = "io.modelcontextprotocol/protocolVersion";
     constexpr const char *META_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities";
@@ -75,7 +91,7 @@ namespace interviewprep
 
     Json toolList()
     {
-      constexpr const char *NO_ARGUMENTS = R"({"type":"object","additionalProperties":false})";
+      constexpr const char *NO_ARGUMENTS = R"({"type":"object","properties":{},"additionalProperties":false})";
       Json tools = Json::array();
       tools.push(tool(
           "profile_read",
@@ -284,11 +300,17 @@ namespace interviewprep
       string statePath_;
       string folder_;
       string fixedNow_;
+      bool initialized_ = false;
 
       // ── The protocol ────────────────────────────────────────────────────────
 
       static void send(const Json &message) { cout << message.dump() << '\n'
                                                         << flush; }
+
+      static void replyClassic(const Json &id, Json result)
+      {
+        send(Json::object().set("jsonrpc", "2.0").set("id", id).set("result", move(result)));
+      }
 
       static void reply(const Json &id, Json result)
       {
@@ -317,26 +339,61 @@ namespace interviewprep
           return fail(Json(), INVALID_REQUEST, "id must be a string or a number.");
         if (!message["method"].isString())
           return fail(id, INVALID_REQUEST, "A request needs a method.");
+        const string &method = message["method"].asStr();
         const Json &params = message["params"];
         const Json &meta = params["_meta"];
 
-        // Nothing is remembered between requests, so each one says which version it speaks.
-        if (!meta.has(META_VERSION))
+        if (meta.has(META_VERSION))
         {
-          return fail(id, INVALID_PARAMS, string("This server speaks protocol version ") + PROTOCOL_VERSION + " only. Put it in _meta as " + META_VERSION + ".");
+          // Stateless 2026-07-28: nothing is remembered between requests, so each carries its version.
+          const string &version = meta[META_VERSION].asStr();
+          if (version != PROTOCOL_VERSION)
+          {
+            return fail(id, UNSUPPORTED_VERSION, "Unsupported protocol version",
+                        Json::object().set("supported", supportedVersions()).set("requested", version));
+          }
+          if (!meta.has(META_CAPABILITIES))
+            return fail(id, INVALID_PARAMS, string("_meta needs ") + META_CAPABILITIES + ".");
+          return serveStateless(id, method, params);
         }
-        const string &version = meta[META_VERSION].asStr();
-        if (version != PROTOCOL_VERSION)
-        {
-          return fail(id, UNSUPPORTED_VERSION, "Unsupported protocol version",
-                      Json::object().set("supported", supportedVersions()).set("requested", version));
-        }
-        if (!meta.has(META_CAPABILITIES))
-          return fail(id, INVALID_PARAMS, string("_meta needs ") + META_CAPABILITIES + ".");
-        serve(id, message["method"].asStr(), params);
+
+        serveClassic(id, method, params);
       }
 
-      void serve(const Json &id, const string &method, const Json &params)
+      void serveClassic(const Json &id, const string &method, const Json &params)
+      {
+        if (method == "initialize")
+        {
+          const string negotiated = negotiateClassicVersion(params["protocolVersion"].asStr());
+          initialized_ = true;
+          Json result = Json::object()
+                            .set("protocolVersion", negotiated)
+                            .set("capabilities", capabilities())
+                            .set("serverInfo", serverInfo())
+                            .set("instructions", instructions());
+          return replyClassic(id, move(result));
+        }
+        if (method == "ping")
+          return replyClassic(id, Json::object());
+        if (!initialized_)
+        {
+          return fail(id, INVALID_PARAMS,
+                      string("Initialize first, or pass ") + META_VERSION + " (" + PROTOCOL_VERSION + ") in _meta.");
+        }
+        if (method == "tools/list")
+          return replyClassic(id, Json::object().set("tools", toolList()));
+        if (method == "tools/call")
+        {
+          const string &name = params["name"].asStr();
+          Json result;
+          if (!callTool(name, params["arguments"], &result))
+            return fail(id, INVALID_PARAMS, "Unknown tool: " + name);
+          return replyClassic(id, move(result));
+        }
+        fail(id, METHOD_NOT_FOUND, "Method not found: " + method);
+      }
+
+      void serveStateless(const Json &id, const string &method, const Json &params)
       {
         if (method == "server/discover")
         {

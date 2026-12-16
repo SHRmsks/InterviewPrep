@@ -69,22 +69,13 @@ int dateFromNow(const string& now) {
   return date;
 }
 
-// ── One card ──────────────────────────────────────────────────────────────
+// ── One problem ──────────────────────────────────────────────────────────────
 
 const Schedule PROBLEM_SCHEDULE = {
     PROBLEM_RULES,
     {nullptr, PROBLEM_RED_CHECKS, PROBLEM_YELLOW_CHECKS, PROBLEM_BLUE_CHECKS, nullptr},
     {0, static_cast<int>(size(PROBLEM_RED_CHECKS)), static_cast<int>(size(PROBLEM_YELLOW_CHECKS)),
      static_cast<int>(size(PROBLEM_BLUE_CHECKS)), 0},
-    false,
-};
-
-const Schedule CARD_SCHEDULE = {
-    CARD_RULES,
-    {nullptr, CARD_RED_CHECKS, CARD_YELLOW_CHECKS, CARD_BLUE_CHECKS, nullptr},
-    {0, static_cast<int>(size(CARD_RED_CHECKS)), static_cast<int>(size(CARD_YELLOW_CHECKS)),
-     static_cast<int>(size(CARD_BLUE_CHECKS)), 0},
-    true,
 };
 
 int checkCount(const Schedule& schedule, Track track) { return schedule.sizes[static_cast<int>(track)]; }
@@ -118,20 +109,14 @@ static int extraDays(uint64_t seed, int attempts, int spread) {
   return static_cast<int>(z % static_cast<uint64_t>(spread + 1));
 }
 
-CardState applyClick(CardState s, Click click, int day, const Schedule& schedule, uint64_t seed) {
+ProblemState applyClick(ProblemState s, Click click, int day, const Schedule& schedule, uint64_t seed) {
   switch (schedule.rules[static_cast<int>(s.track)][static_cast<int>(click)]) {
     case Move::Advance:
       s.step += 1;
-      if (s.step >= checkCount(schedule, s.track)) {
-        /*
-        Past its last check a problem is gone. A card's Red and Yellow earn their
-        first real Blue, and a card's Blue has done its checks, so it retires.
-        */
-        s.track = schedule.blueAfterLast && s.track != Track::Blue ? Track::Blue : Track::Retired;
+      if (s.step >= checkCount(schedule, s.track)) {   // past its last check a problem is gone
+        s.track = Track::Retired;
         s.step = 0;
       }
-      break;
-    case Move::Repeat:
       break;
     case Move::ToRed:
       s.track = Track::Red;
@@ -194,7 +179,6 @@ bool parseClick(const string& text, Click* out) {
 const char* moveName(Move move) {
   switch (move) {
     case Move::Advance: return "Advance";
-    case Move::Repeat: return "Repeat";
     case Move::ToRed: return "ToRed";
     case Move::ToYellow: return "ToYellow";
     case Move::ToBlue: return "ToBlue";
@@ -223,19 +207,19 @@ int Clock::day(int date) const {
 
 // ── Queue order ───────────────────────────────────────────────────────────
 
-bool isDue(const CardState& s, int today) {
+bool isDue(const ProblemState& s, int today) {
   if (s.track == Track::New || s.track == Track::Retired) return false;
   return s.due <= today;
 }
 
-int queuePriority(const CardState& s, int today) {
+int queuePriority(const ProblemState& s, int today) {
   int base = PRIORITY_BLUE;
   if (s.track == Track::Red) base = PRIORITY_RED;
   else if (s.track == Track::Yellow) base = PRIORITY_YELLOW;
   return base + AGING_PER_DAY * max(0, today - s.due);
 }
 
-bool servedBefore(const CardState& a, const CardState& b, int today) {
+bool servedBefore(const ProblemState& a, const ProblemState& b, int today) {
   int pa = queuePriority(a, today), pb = queuePriority(b, today);
   if (pa != pb) return pa > pb;
   return a.due < b.due;

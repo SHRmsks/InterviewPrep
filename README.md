@@ -10,7 +10,7 @@ cli/             The command-line tool, and the MCP server a model connects to.
 tests/           Every rule, stated as a test.
 web/             The website: plain HTML, CSS and JavaScript over core.wasm.
 mac/             The Mac app: SwiftUI over the same core.
-data/decks/      Trivia and drill cards, one JSON file per deck.
+data/top_interview_150.json   LeetCode's Top Interview 150 study plan, in its order.
 data/curated.json          Your hand-picked problem list.
 data/problem_notes.json    Key ideas and exact pattern labels for ~350 problems.
 scripts/         Resources builder, packaging, notarizing.
@@ -22,7 +22,7 @@ scripts/         Resources builder, packaging, notarizing.
 make test      # the rule tests under memory and undefined-behavior checks, then the MCP server
 make sim       # runs made-up learners through the queue, to see what a rule change does
 make cli       # build/interviewprep
-make resources # data/resources.json, from the labels and decks
+make resources # data/resources.json, from the labels and the Top Interview 150 list
 make web       # dist/interviewprep.html, one self-contained file
 make mac       # dist/InterviewPrep.app, after checking this Mac has what it needs
 make mac-check # only that check
@@ -48,17 +48,17 @@ Everything tunable is a table or a number in `core/config.hpp`. Change it, then:
 ```bash
 make test                          # shows what you changed
 ./build/interviewprep rules            # prints the live table
-./build/interviewprep simulate r,b,y,b,b,b,b   # walks a card through clicks
+./build/interviewprep simulate r,b,y,b,b,b,b   # walks a problem through clicks
 make web mac                       # rebuilds both apps from the same file
 ```
 
-Your progress is a log of clicks. Card state is recomputed from that log every
+Your progress is a log of clicks. Every problem's state is recomputed from that log every
 time, so changing a rule never needs a migration: old clicks are re-read under
 the new rule.
 
-### When problems and cards expire
+### When problems expire
 
-Coding problems follow the schedule chosen on 2026-11-08. Each check comes due a
+Problems follow the schedule chosen on 2026-11-08. Each check comes due a
 fixed number of days after the last one, plus a few random extra days:
 
 | First try      | Checks                        | Then |
@@ -72,14 +72,6 @@ routine over. The extra days are drawn from the problem and how many times you'v
 graded it, so replaying the log always gives the same dates. Problems you learned
 on the same day still come back on different days.
 
-Cards keep their fixed gaps:
-
-| Track  | Checks needed            | Then |
-|--------|--------------------------|------|
-| Red    | Blue at 1, 3 and 7 days  | first real Blue |
-| Yellow | Blue at 3 and 7 days     | first real Blue |
-| Blue   | Blue at 7 and 15 days    | gone for good |
-
 Each gap counts from the day the previous check was actually done.
 
 ### What a click does
@@ -91,35 +83,57 @@ Red          Advance     ToYellow    ToRed
 Yellow       Advance     ToYellow    ToRed
 Blue         Advance     ToYellow    ToRed
 Retired      Stay        ToYellow    ToRed
-
-Cards        click B     click Y     click R
-New          ToBlue      ToYellow    ToRed
-Red          Advance     Repeat      ToRed
-Yellow       Advance     ToRed       ToRed
-Blue         Advance     ToYellow    ToRed
-Retired      Stay        ToYellow    ToRed
 ```
 
 The coach can only add checks. On the check that would retire a problem, a coach
 grade stricter than yours keeps it going, as if you had clicked that grade. To
-change a behavior, change one cell of `PROBLEM_RULES` or `CARD_RULES` in
-`core/config.hpp`.
+change a behavior, change one cell of `PROBLEM_RULES` in `core/config.hpp`.
+
+### Two sections
+
+You work in one of two sections, and you choose which at the top of Today, in
+Settings, or with `interviewprep section top150` or `interviewprep section code`:
+
+| Section | What is in it |
+|---------|---------------|
+| Top Interview 150 | LeetCode's study plan of that name, and nothing else. The solid ground, and where a new install starts |
+| Other problems | Every other problem |
+
+A problem belongs to exactly one, so they never hand out the same problem. Both
+follow the same rules: the same checks, the same picker, the same three daily
+numbers. Your ratings and your profile are one, built from every grade in either.
+
+Only the section you chose moves. The other is blocked: its queue stays exactly
+as you left it, nothing new is picked for it, and its checks wait with no
+penalty for as long as you stay away. You can still grade any problem from the
+Library.
+
+A problem on the list is gone over once you have graded it in the current pass,
+however it went. The first pass counts every grade you ever gave. When every
+problem is gone over, a Reset button shows on Today (`interviewprep reset-top150`).
+It starts the next pass: all 150 count as not done again and are handed out
+afresh by the same picker. Nothing is forgotten: grades, ratings and the coach's
+judgements stay, and a problem you meet again follows the click table from where
+it stood. A reset is one line in the log, so undo takes it back.
+
+Your target company and the Premium switch don't narrow this section: the list
+is every problem on it.
 
 ### Days and the bounded queue
 
 - A calendar day counts only if you graded something on it. Skip a day and
   nothing moves. Set "Days that count" to "Every calendar day" to change that.
-- Each lane holds a fixed number of items a day. Whatever does not fit stays due,
+- The queue holds a fixed number of problems a day. Whatever does not fit stays due,
   rolls to the next day with no penalty, and moves up the line.
-- "Reviews a day" (3 to start) caps how many coding checks a day's queue holds.
+- "Reviews a day" (3 to start) caps how many checks a day's queue holds.
   The rest wait in line, misses first, and "Pull more" serves them first.
-- A new problem or card stays in the queue until you grade it or press "Never
+- A new problem stays in the queue until you grade it or press "Never
   show this one", so code you meant to paste never loses its problem. Waiting
   ones fill the day's new slots first, and fresh picks only fill what is left.
   Ones you pulled with "Pull more" can go over the daily limit, but never push
   a review out.
-- Order inside a lane is Red, then Yellow, then Blue, plus one point for each day
-  a card has waited, so nothing starves.
+- Order among the checks is Red, then Yellow, then Blue, plus one point for each
+  day a check has waited, so nothing starves.
 - A day starts at 4 AM, so a late session counts as the night before.
 
 ## The recommender
@@ -216,19 +230,13 @@ pull, among patterns you have met. The exploring picks are spaced evenly, with n
 coin flip, so at 35% you get 7 in every 20. Settings shows today's share under the
 date. The numbers are `EXPLORE_START` and `EXPLORE_END` in `core/config.hpp`.
 
-Cards, and the problems in a mock interview, come from three other kinds:
+The problems in a mock interview come from two other kinds, drawn from the
+section you are working in:
 
 | Slot     | What it picks | Why |
 |----------|---------------|-----|
-| Sibling  | Cards only. Unseen, on a pattern of a problem you missed lately | Ties a concept to what you just got wrong |
-| Weak     | Unseen. A mock problem comes from a pattern chosen by Thompson sampling; a card is the one on your weakest pattern | Weak patterns come up often, strong ones fade |
-| Wildcard | Unseen, from a pattern or deck nothing today points to | No priming, like a real interview |
-
-Cards are for concepts: complexity, C++ internals, operating systems,
-concurrency, networking, databases and system design. The five decks that drill
-coding itself (pattern signals, code templates, C++ without autocomplete, spot
-the bug, edge cases) start switched off, because a slip is practised on a
-problem. Switch one on in Settings and it joins the daily queue like any other.
+| Weak     | Unseen, from a pattern chosen by Thompson sampling | Weak patterns come up often, strong ones fade |
+| Wildcard | Unseen, from a pattern nothing today points to | No priming, like a real interview |
 
 New faces show no labels until you have attempted them. Mixing patterns in the
 queue is deliberate, because telling patterns apart is the skill being trained.
@@ -266,8 +274,7 @@ Missing the pattern or the key step shows in your profile as a need, on the
 patterns where it happened. A pattern where you showed zero clue starts over:
 Easy problems until you find a key step yourself (see above).
 
-The slips are named as **flaws**, in the order you solve a problem. They don't
-choose cards. The coach grades the code that slipped, that grade lowers your
+The slips are named as **flaws**, in the order you solve a problem. The coach grades the code that slipped, that grade lowers your
 working-code rating on the pattern, and the pattern comes up more. The reason
 shown after you attempt its next problem names the slip that shows most there,
 so you know what to watch for.
@@ -288,14 +295,11 @@ so you know what to watch for.
 
 The coach names a slip by its cause, not its symptom. The last one is never the
 coach's: the app sets it from your time, with no slack, against 15, 25 or 40
-minutes for Easy, Medium or Hard. Until the coach has judged code, a missed card
-from a deck that drills a flaw counts as a small sign of it.
+minutes for Easy, Medium or Hard.
 
-Evidence is kept in four separate lines per pattern: first attempts, reviews,
-typed drills and flip cards. Comparing them finds what one score hides:
-
-- **Reviews well above first attempts** means you are memorizing answers.
-- **Cards well above first attempts** means you can explain it but not code it.
+Evidence is kept in two separate lines per pattern: first attempts and reviews.
+Comparing them finds what one score hides: **reviews well above first attempts**
+means you are memorizing answers.
 
 A Blue on a review counts for 0.35 of a Blue on a new face, and a grade loses half
 its weight every 21 days. All of these numbers are in `core/config.hpp`. After
@@ -306,27 +310,31 @@ changing any of them, run `make sim` to see where the picks go now.
 A model can read the code you saved, judge it, and keep notes on you between
 sessions. Save your code before you run it, and grade as usual. The Today screen
 counts what's waiting, which costs nothing. When 10 problems are ready, press
-**Review now**: it runs Claude in the background, with only the InterviewPrep tools,
-and shows you what it found. Nothing goes to a model until you press it. It needs
-Claude Code signed in on this Mac, and it uses your Claude plan.
+**Review now**: it runs your chosen coach in the background with the
+InterviewPrep tools, and shows you what it found. Nothing goes to a model until
+you press it. Choose **Claude** or **Antigravity** under **Settings → Coach**:
 
-If Claude Code can't sign in by itself, the button opens a new Code chat in the
-Claude desktop app instead, with the request already typed. Press send there. That
-chat uses the desktop app's sign-in and whichever model you pick, and it needs the
-server connected as shown below. The background run comes back by itself once
-Claude Code can sign in again.
+- **Claude** runs Claude Code in the background with your Claude plan. Claude Code
+  has its own sign-in, separate from the Claude desktop app's, and it ends after a
+  set time. When it does, the Coach line on Today shows **Sign in**, which opens
+  Claude's sign-in page in your browser. Finish there, come back, and press Review
+  now. **Settings → Coach** shows who is signed in and about when that ends, and
+  lets you sign in again early. From Terminal, `claude auth login` does the same.
+  **Use the Claude app** is the way round it: a new Code chat in the Claude desktop
+  app with the request already typed. Press send there. That chat uses the desktop
+  app's sign-in and whichever model you pick, and it needs the server connected as
+  shown below.
+- **Antigravity** runs the Antigravity CLI (`agy`) in the background with your
+  Antigravity account, using a temporary workspace plugin wired directly to this
+  app's server.
 
-You can also say "review my batch" in any Claude session, or use any other MCP
-client. The app carries its own copy of the server, so set that up once:
+You can also say "review my batch" in any Antigravity or Claude session, or use
+any other MCP client. The server speaks both standard MCP (`initialize`) and
+stateless MCP `2026-07-28`. The app carries its own copy of the server, so set
+that up once:
 
-```bash
-claude mcp add --transport stdio --scope user interviewprep -- /Applications/InterviewPrep.app/Contents/Helpers/interviewprep mcp --resources /Applications/InterviewPrep.app/Contents/Resources/resources.json
-```
-
-With only the Claude desktop app installed, `claude` isn't on your PATH. Its copy is
-at `~/Library/Application Support/Claude/claude-code/<version>/<build>/claude.app/Contents/MacOS/claude`.
-
-Claude Desktop takes the same command in `claude_desktop_config.json`:
+**Antigravity** (global config in `~/.gemini/config/mcp_config.json`, or checked
+into this repository as `.agents/plugins/interviewprep/mcp_config.json`):
 
 ```json
 {
@@ -338,6 +346,17 @@ Claude Desktop takes the same command in `claude_desktop_config.json`:
   }
 }
 ```
+
+**Claude Code**:
+
+```bash
+claude mcp add --transport stdio --scope user interviewprep -- /Applications/InterviewPrep.app/Contents/Helpers/interviewprep mcp --resources /Applications/InterviewPrep.app/Contents/Resources/resources.json
+```
+
+With only the Claude desktop app installed, `claude` isn't on your PATH. Its copy is
+at `~/Library/Application Support/Claude/claude-code/<version>/<build>/claude.app/Contents/MacOS/claude`.
+
+**Claude Desktop** takes the same JSON block above in `claude_desktop_config.json`.
 
 The model writes down what it finds, and each session starts from what the last
 one left:
@@ -392,7 +411,7 @@ What this is and isn't:
   yours is refused unless it comes with an input worked through the code by hand,
   and a first try counts as a pass only when both grades are Blue.
 - **It can't change your progress, only add to it.** Your click decides when
-  cards expire. The model's grade sits beside yours in the log, and it has no way
+  a problem's checks end. The model's grade sits beside yours in the log, and it has no way
   to touch `state.json`. The most its grade can do is keep a problem's checks
   going and, when it is stricter than yours, count that first try as code that
   didn't work, which brings the pattern up more often.

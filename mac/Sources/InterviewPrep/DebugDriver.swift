@@ -1,6 +1,7 @@
 #if DEBUG
 import AppKit
 import Foundation
+import SwiftUI
 
 /// A debug-build test driver. With INTERVIEWPREP_SNAPSHOT_DIR set, it walks the real
 /// app through its main flows and saves a PNG of each screen, so the UI can be
@@ -59,21 +60,62 @@ enum DebugDriver {
                 NSApp.terminate(nil)
                 return
             }
+            // Claude Code's sign-in alone: the Coach line and Settings at each step. "cancel"
+            // stops the sign-in halfway and "quit" quits during it, which has to stop Claude Code
+            // too. Nothing is graded, and the app never comes to the front.
+            if let ending = environment["INTERVIEWPREP_SNAPSHOT_SIGN_IN"] {
+                var opened: [String] = []
+                model.openLink = { url in
+                    opened.append(url.absoluteString)
+                    return environment["INTERVIEWPREP_LINK_FAILS"] == nil
+                }
+                @MainActor func step(_ name: String) async {
+                    await shot(name)
+                    await shot(name + "-settings", of: settingsWindow(model))
+                    log.append("  sign-in \(model.claudeSignIn), in Claude \(model.reviewInClaude), "
+                        + "opened \(opened), error \(model.errorText ?? "none")")
+                    model.errorText = nil
+                }
+                await step("s1-at-launch")
+                model.startReview()
+                while model.reviewRunning { try? await Task.sleep(for: .milliseconds(100)) }
+                await step("s2-after-review")
+                model.reviewText = nil
+                model.reviewInClaudeApp()
+                await step("s3-claude-app")
+                model.signInToClaude()
+                model.signInToClaude()   // a double press starts one sign-in
+                await step("s4-signing-in")
+                if ending == "cancel" { model.cancelClaudeSignIn() }
+                if ending != "quit" {
+                    for _ in 0..<600 where model.claudeSignIn == .waiting { try? await Task.sleep(for: .milliseconds(100)) }
+                    await step("s5-after-sign-in")
+                }
+                try? log.joined(separator: "\n").write(
+                    toFile: directory + "/done.txt", atomically: true, encoding: .utf8)
+                NSApp.terminate(nil)
+                return
+            }
             let (settings, outcome) = await clickSettingsButton()
             log.append("settings button: \(outcome)")
             if let settings {
                 await shot("01a-settings", of: settings)
                 settings.close()
             }
-            model.section = .decks
-            await shot("02-decks")
             model.section = .library
             await shot("03-library")
             model.section = .insights
             await shot("04-insights")
             model.section = .today
 
-            model.start(lane: "code")
+            // The other section, and back: each queue is as it was left.
+            let chosen = model.today?.section ?? SectionName.top150
+            model.choose(section: chosen == SectionName.top150 ? SectionName.code : SectionName.top150)
+            await shot("04a-other-section")
+            model.choose(section: chosen)
+            await shot("04b-section-back")
+
+            model.start()
             await shot("05-problem-front")
 
             let clipboard = NSPasteboard(name: .init("com.interviewprep.debug"))
@@ -92,26 +134,11 @@ enum DebugDriver {
             await shot("06-problem-back")
             model.pick(grade: "r")
             await shot("09-after-commit")
-            model.exitSession()
-
-            model.start(lane: "cards")
-            await shot("10-card-front")
-            model.reveal()
-            await shot("11-card-back")
-            model.pick(grade: "b")
-            await shot("12-next-card")
             model.undoLast()
             await shot("13-after-undo")
+            model.reveal()
+            model.pick(grade: "r")   // graded again, so the screens after this show a day with a grade in it
             model.exitSession()
-
-            if let drill = firstDrill(model) {
-                model.open(id: drill)
-                await shot("14-drill-front")
-                model.session?.typed = "int lo = 0;"
-                model.reveal()
-                await shot("15-drill-back")
-                model.exitSession()
-            }
 
             model.startMock()
             await shot("16-mock")
@@ -124,18 +151,12 @@ enum DebugDriver {
             model.section = .today
             await shot("19-review-bar")
             if environment["INTERVIEWPREP_TRY_REVIEW"] != nil {
-                var opened: [String] = []
-                model.openLink = { url in
-                    opened.append(url.absoluteString)
-                    return environment["INTERVIEWPREP_LINK_FAILS"] == nil
-                }
                 model.startReview()
                 await shot("20-review-running")
                 while model.reviewRunning { try? await Task.sleep(for: .seconds(1)) }
                 await shot("21-review-done")
                 log.append("review error: \(model.errorText ?? "none")")
-                log.append("links opened: \(opened)")
-                log.append("waiting in Claude: \(model.reviewInClaude)")
+                log.append("sign-in: \(model.claudeSignIn)")
                 model.errorText = nil
                 model.reviewText = nil
                 await shot("22-back-on-today")
@@ -145,6 +166,14 @@ enum DebugDriver {
                 toFile: directory + "/done.txt", atomically: true, encoding: .utf8)
             NSApp.terminate(nil)
         }
+    }
+
+    /// Settings drawn in a window that is never put on screen, so a look at it
+    /// needs no click and takes nobody's focus.
+    private static func settingsWindow(_ model: AppModel) -> NSWindow {
+        let window = NSWindow(contentViewController: NSHostingController(rootView: SettingsView().environment(model)))
+        window.isReleasedWhenClosed = false
+        return window
     }
 
     /// ⌘V through the app's normal event path, as the keyboard would send it.
@@ -210,10 +239,6 @@ enum DebugDriver {
             if let found = splitView(in: child) { return found }
         }
         return nil
-    }
-
-    private static func firstDrill(_ model: AppModel) -> String? {
-        model.send(["cmd": "library", "kind": "card", "deck": "templates", "limit": 1], as: LibraryReply.self)?.rows.first?.id
     }
 
     private static func save(_ name: String, to directory: String, window chosen: NSWindow? = nil) {

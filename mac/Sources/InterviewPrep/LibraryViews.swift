@@ -1,93 +1,29 @@
 import SwiftUI
 
-// MARK: Decks
-
-struct DecksView: View {
-    @Environment(AppModel.self) private var model
-
-    private let columns = [GridItem(.adaptive(minimum: 230), spacing: 14)]
-
-    var body: some View {
-        ScrollView {
-            LazyVGrid(columns: columns, spacing: 14) {
-                ForEach(model.facets?.decks ?? []) { deck in
-                    DeckCard(deck: deck)
-                }
-            }
-            .padding(20)
-            .frame(maxWidth: 1040)
-            .frame(maxWidth: .infinity)
-        }
-        .navigationTitle("Decks")
-        .overlay {
-            if model.facets?.decks.isEmpty ?? true {
-                ContentUnavailableView("No decks in this build", systemImage: "rectangle.stack")
-            }
-        }
-    }
-}
-
-private struct DeckCard: View {
-    @Environment(AppModel.self) private var model
-    let deck: DeckInfo
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            Text(deck.title).font(.system(size: 16, weight: .bold))
-            HStack(spacing: 10) {
-                Text("\(deck.cards) cards")
-                Text("\(deck.seen) seen")
-                if deck.due > 0 { Text("\(deck.due) due") }
-            }
-            .font(Theme.mono)
-            .foregroundStyle(Theme.ink3)
-            Meter(value: deck.cards > 0 ? Double(deck.seen) / Double(deck.cards) : 0)
-            HStack {
-                Toggle("In Today", isOn: Binding(get: { !deck.off }, set: { setIncluded($0) }))
-                    .toggleStyle(.switch)
-                    .controlSize(.mini)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(Theme.ink2)
-                Spacer()
-                Button("Study") { model.study(deck: deck.slug) }
-                    .buttonStyle(.borderedProminent)
-                    .tint(Theme.ink)
-            }
-        }
-        .sheetStyle(padding: 14)
-        .opacity(deck.off ? 0.65 : 1)
-    }
-
-    private func setIncluded(_ included: Bool) {
-        var off = Set((model.facets?.decks ?? []).filter(\.off).map(\.slug))
-        if included { off.remove(deck.slug) } else { off.insert(deck.slug) }
-        model.apply(settings: ["decksOff": Array(off)])
-    }
-}
-
 // MARK: Library
 
 struct LibraryView: View {
     @Environment(AppModel.self) private var model
-    @State private var kind = "problem"
+    @State private var section = ""   // "" for both sections
     @State private var status = ""
     @State private var pattern = ""
     @State private var mine = false
     @State private var search = ""
     @State private var limit = 100
-    @State private var rows: [Card] = []
+    @State private var rows: [Problem] = []
     @State private var total = 0
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                Picker("Kind", selection: $kind) {
-                    Text("Problems").tag("problem")
-                    Text("Cards").tag("card")
+                Picker("Section", selection: $section) {
+                    Text("All").tag("")
+                    Text(SectionName.title(SectionName.top150)).tag(SectionName.top150)
+                    Text("Other").tag(SectionName.code)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(width: 170)
+                .fixedSize()
 
                 Toggle("My list", isOn: $mine).toggleStyle(.button)
 
@@ -115,8 +51,8 @@ struct LibraryView: View {
             .padding(.vertical, 12)
             Divider()
             List {
-                ForEach(rows) { card in
-                    LibraryRow(card: card)
+                ForEach(rows) { problem in
+                    LibraryRow(problem: problem)
                         .listRowSeparatorTint(Theme.line2)
                 }
                 if rows.count < total {
@@ -139,10 +75,10 @@ struct LibraryView: View {
         .onChange(of: model.dataVersion) { reload() }
     }
 
-    private var query: String { "\(kind)|\(status)|\(pattern)|\(mine)|\(search)|\(limit)" }
+    private var query: String { "\(section)|\(status)|\(pattern)|\(mine)|\(search)|\(limit)" }
 
     private func reload() {
-        var request: [String: Any] = ["cmd": "library", "kind": kind, "status": status, "q": search,
+        var request: [String: Any] = ["cmd": "library", "section": section, "status": status, "q": search,
                                       "limit": limit, "curated": mine]
         if !pattern.isEmpty { request["pattern"] = pattern }
         if let reply = model.send(request, as: LibraryReply.self) {
@@ -154,14 +90,14 @@ struct LibraryView: View {
 
 private struct LibraryRow: View {
     @Environment(AppModel.self) private var model
-    let card: Card
+    let problem: Problem
 
     private var due: (text: String, now: Bool) {
-        switch card.track {
+        switch problem.track {
         case "new": return ("New", false)
         case "retired": return ("Gone", false)
         default:
-            let days = card.dueIn ?? 0
+            let days = problem.dueIn ?? 0
             if days < 0 { return ("Due, waited \(-days)d", true) }
             if days == 0 { return ("Due", true) }
             return ("In \(days)d", false)
@@ -170,12 +106,12 @@ private struct LibraryRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            TrackDot(track: card.track)
-            Button { model.open(id: card.id) } label: {
+            TrackDot(track: problem.track)
+            Button { model.open(id: problem.id) } label: {
                 title.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            if let level = card.level {
+            if let level = problem.level {
                 Text(level.uppercased())
                     .font(Theme.label)
                     .foregroundStyle(Theme.ink3)
@@ -190,8 +126,8 @@ private struct LibraryRow: View {
                     miniButton(grade)
                 }
                 Group {
-                    if card.doneToday != nil {
-                        Button { model.quickUndo(id: card.id) } label: { Image(systemName: "arrow.uturn.backward") }
+                    if problem.doneToday != nil {
+                        Button { model.quickUndo(id: problem.id) } label: { Image(systemName: "arrow.uturn.backward") }
                             .buttonStyle(.plain)
                             .foregroundStyle(Theme.ink3)
                             .help("Undo today's grade")
@@ -205,24 +141,20 @@ private struct LibraryRow: View {
         .padding(.vertical, 2)
     }
 
-    @ViewBuilder
     private var title: some View {
-        if let number = card.number {
-            HStack(alignment: .firstTextBaseline, spacing: 0) {
-                Text("\(number)").font(Theme.mono).foregroundColor(Theme.ink3).frame(width: 42, alignment: .leading)
-                Text(card.title).fontWeight(.medium)
-                if card.premium == true {
-                    Text("Premium").font(Theme.label).foregroundStyle(Theme.ink3).padding(.leading, 8)
-                }
+        HStack(alignment: .firstTextBaseline, spacing: 0) {
+            // String(...) because a number put straight into Text gets a thousands comma.
+            Text(String(problem.number)).font(Theme.mono).foregroundColor(Theme.ink3).frame(width: 42, alignment: .leading)
+            Text(problem.title).fontWeight(.medium)
+            if problem.premium == true {
+                Text("Premium").font(Theme.label).foregroundStyle(Theme.ink3).padding(.leading, 8)
             }
-        } else {
-            Text(styledText(card.title)).fontWeight(.medium).lineLimit(2)
         }
     }
 
     private func miniButton(_ grade: String) -> some View {
-        let on = card.doneToday == grade
-        return Button { model.quickGrade(id: card.id, grade: grade) } label: {
+        let on = problem.doneToday == grade
+        return Button { model.quickGrade(id: problem.id, grade: grade) } label: {
             Text(grade.uppercased())
                 .font(.system(size: 12, weight: .semibold, design: .monospaced))
                 .foregroundStyle(on ? Theme.ink : Theme.ink2)
@@ -272,7 +204,7 @@ struct InsightsView: View {
                 ForEach(data.notes) { note in
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
                         RoundedRectangle(cornerRadius: 2)
-                            .fill(note.kind == "memorize" || note.kind == "explain" ? Theme.red : Theme.ink3)
+                            .fill(note.kind == "memorize" ? Theme.red : Theme.ink3)
                             .frame(width: 8, height: 8)
                         Text(note.text).font(.system(size: 15))
                     }
@@ -303,7 +235,7 @@ struct InsightsView: View {
         panel("Patterns, pass rate by kind of attempt") {
             Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 7) {
                 GridRow {
-                    ForEach(["Pattern", "New face", "Review", "Typed", "Cards", "Seen"], id: \.self) { title in
+                    ForEach(["Pattern", "New face", "Review", "Seen"], id: \.self) { title in
                         Text(title.uppercased()).font(Theme.label).foregroundStyle(Theme.ink3)
                     }
                 }
@@ -311,11 +243,7 @@ struct InsightsView: View {
                     Divider().overlay(Theme.line2)
                     GridRow {
                         HStack(spacing: 6) {
-                            Button(row.name) { model.study(pattern: row.slug) }
-                                .buttonStyle(.link)
-                                .foregroundStyle(Theme.ink)
-                                .fontWeight(.medium)
-                                .help("Study this pattern's cards")
+                            Text(row.name).fontWeight(.medium)
                             if row.memorizing {
                                 Text("Memorizing")
                                     .font(.system(size: 10.5, weight: .medium, design: .monospaced))
@@ -326,8 +254,6 @@ struct InsightsView: View {
                         }
                         rate(row.cold)
                         rate(row.review)
-                        rate(row.drill)
-                        rate(row.flash)
                         Text("\(row.seen)/\(row.total)").font(Theme.mono).foregroundStyle(Theme.ink2)
                     }
                 }

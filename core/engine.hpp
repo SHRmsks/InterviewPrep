@@ -32,29 +32,35 @@ struct Settings {
   int codeCap = CODE_CAP;
   int codeNew = CODE_NEW;
   int codeReviews = CODE_REVIEWS;
-  int cardCap = CARD_CAP;
-  int cardNew = CARD_NEW;
+  string section = DEFAULT_SECTION;   // the section you are working in: "code" or "top150" (section 5 of config.hpp)
   ClockMode clock = DEFAULT_CLOCK;
   string company;                // target company slug, empty for any
   bool premium = false;               // recommend LeetCode Premium problems
-  // Decks left out of the daily queue. The coding decks start there (section 5 of config.hpp).
-  vector<string> decksOff = {begin(CODING_DECKS), end(CODING_DECKS)};
   string interviewDate;          // "2026-12-15", or empty for none: sets the exploring curve (section 7)
 };
 
 // One line of a day's queue.
 struct PlanItem {
   string id;
-  string slot;   // "review", "new-pattern", "new-topic", "practice", or a card's slot
+  string slot;   // "review", "new-pattern", "new-topic" or "practice"
   string why;
 };
 
-// The queue for one day. Saved, so it stays put when you reopen the app.
+// One section's queue for one day. Saved, so it stays put when you reopen the app.
+struct LanePlan {
+  int date = -1;                      // the day it was built for, or -1 when it is waiting to be rebuilt
+  int pulls = 0;                      // times you asked for more that day
+  vector<PlanItem> items;
+};
+
+/*
+Both sections' queues. Only the one you are working in is rebuilt each day;
+the other stays exactly as it was left.
+*/
 struct Plan {
-  int date = -1;
-  int pulls = 0;                      // times you asked for more today
-  vector<PlanItem> code;
-  vector<PlanItem> cards;
+  LanePlan code, top150;
+  LanePlan& of(Lane lane) { return lane == Lane::Top150 ? top150 : code; }
+  const LanePlan& of(Lane lane) const { return lane == Lane::Top150 ? top150 : code; }
 };
 
 class Engine {
@@ -81,22 +87,30 @@ class Engine {
 
   // Derived from events_ by rebuild(). Never saved.
   Clock clock_;
-  vector<CardState> states_;     // same order as resources_.questions()
+  vector<ProblemState> states_;  // same order as resources_.questions()
+  vector<char> goneOver_;        // graded since the last reset of the Top Interview 150, per question
+  vector<char> gradedAsNew_;     // its last grade was on a new problem, not on a check that was due
+  int pass_ = 1;                 // which pass over that list this is: one more than the resets in the log
   bool dirty_ = false;
 
   void rebuild();
-  const Schedule& scheduleOf(int index) const;
-  Click effectiveClick(const CardState& state, const Event& event, int day, const Schedule& schedule) const;
+  void dropMisplaced();
+  Click effectiveClick(const ProblemState& state, const Event& event, int day, const Schedule& schedule) const;
   Profile profile(int today) const;
-  vector<Seed> seedsFor(Lane lane, int today) const;
+  Lane section() const;                    // the section you are working in
+  Lane laneOf(int index) const;            // the section a problem belongs to
+  bool freshIn(Lane lane, int index) const;   // can be handed out as new there
+  Json top150Progress() const;
   RecommendContext contextFor(Lane lane, int date, const Profile& profile, vector<char>& taken) const;
   // Today's share of new problems that explore, or -1 with no interview date.
   double exploreToday(int date) const;
   vector<char> takenSet() const;
 
   void ensurePlan(int date);
-  void fillLane(Lane lane, int date, int cap, int wantNew, int minNew, int maxReviews, const vector<PlanItem>& before,
-                vector<PlanItem>& out, const Profile& profile, vector<char>& taken, Rng& rng);
+  void fillLane(Lane lane, int date, const vector<PlanItem>& before, vector<PlanItem>& out, const Profile& profile,
+                vector<char>& taken, Rng& rng);
+  vector<Pick> pickNew(Lane lane, int count, RecommendContext& context, Rng& rng);
+  vector<PlanItem> drawNew(Lane lane, int date, int count);
 
   Json view(int index, int date) const;
   Json detail(int index, int date) const;
@@ -108,10 +122,10 @@ class Engine {
   Json cmdMore(const Json& request, int date);
   Json cmdGrade(const Json& request, int date);
   Json cmdUndo(const Json& request);
-  Json cmdCard(const Json& request, int date);
+  Json cmdTop150Reset(int date);
+  Json cmdProblem(const Json& request, int date);
   Json cmdLibrary(const Json& request, int date);
   Json cmdFacets(int date);
-  Json cmdSession(const Json& request, int date);
   Json cmdMock(const Json& request, int date);
   Json cmdInsights(int date);
   Json cmdStanding(int date);
@@ -123,7 +137,6 @@ class Engine {
   Json cmdHide(const Json& request, int date);
   Json cmdImport(const Json& request);
   Json cmdRecommend(const Json& request, int date);
-  Json cmdDiff(const Json& request);
   Json cmdAttempt(const Json& request, int date);
 
   // The coach, in coach.cpp.

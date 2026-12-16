@@ -30,31 +30,26 @@ DAY_ROLLOVER_HOUR belong to the previous date.
 */
 int dateFromNow(const string& now);
 
-// ── One card ──────────────────────────────────────────────────────────────
+// ── One problem ──────────────────────────────────────────────────────────────
 
-struct CardState {
+struct ProblemState {
   Track track = Track::New;
   int step = 0;           // which of this track's checks comes next
   int due = 0;            // day number of the next check, 0 for New and Retired
-  int attempts = 0;       // how many clicks this card has had
+  int attempts = 0;       // how many clicks this problem has had
   int lastDay = 0;        // day number of the last click
   int lastDate = 0;       // calendar date of the last click
   Click lastClick = Click::Red;
 };
 
-/*
-The rules one kind of question follows: the click table and each track's
-checks, from sections 2 and 3 of config.hpp.
-*/
+// The rules a problem follows: the click table and each track's checks, from sections 2 and 3 of config.hpp.
 struct Schedule {
   const Move (*rules)[3];
   const Gap* checks[5];   // per Track; New and Retired have none
   int sizes[5];
-  bool blueAfterLast;     // past its last check, Red or Yellow moves on to Blue's checks
 };
 
 extern const Schedule PROBLEM_SCHEDULE;
-extern const Schedule CARD_SCHEDULE;
 
 int checkCount(const Schedule& schedule, Track track);           // how many checks the track has
 Gap checkGap(const Schedule& schedule, Track track, int step);   // the gap before check `step`
@@ -66,8 +61,8 @@ uint64_t seedOf(const string& id);
 The whole policy: the state after clicking `click` on day number `day`. The
 seed draws the extra days of a gap with a spread.
 */
-CardState applyClick(CardState state, Click click, int day, const Schedule& schedule = CARD_SCHEDULE,
-                     uint64_t seed = 0);
+ProblemState applyClick(ProblemState state, Click click, int day, const Schedule& schedule = PROBLEM_SCHEDULE,
+                        uint64_t seed = 0);
 
 const char* trackName(Track track);     // "new", "red", "yellow", "blue", "retired"
 const char* clickName(Click click);     // "b", "y", "r"
@@ -95,15 +90,15 @@ class Clock {
 
 // ── Queue order ───────────────────────────────────────────────────────────
 
-bool isDue(const CardState& state, int today);
+bool isDue(const ProblemState& state, int today);
 
 // Higher goes first: track priority plus AGING_PER_DAY for each day waited.
-int queuePriority(const CardState& state, int today);
+int queuePriority(const ProblemState& state, int today);
 
 /*
-True when card `a` should be served before card `b`. Ties break on the
+True when problem `a` should be served before problem `b`. Ties break on the
 older due day, so the order is stable and fair from one day to the next.
 */
-bool servedBefore(const CardState& a, const CardState& b, int today);
+bool servedBefore(const ProblemState& a, const ProblemState& b, int today);
 
 }  // namespace interviewprep

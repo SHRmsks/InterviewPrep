@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "interviewprep": {
+      "command": "/Applications/InterviewPrep.app/Contents/Helpers/interviewprep",
+      "args": [
+        "mcp",
+        "--resources",
+        "/Applications/InterviewPrep.app/Contents/Resources/resources.json"
+      ]
+    }
+  }
+}

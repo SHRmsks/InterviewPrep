@@ -191,18 +191,59 @@ def _string_id(client):
     return client.read()["id"]
 
 
-def test_old_clients_are_refused(folder):
-    """A client from before 2026-07-28 opens with initialize and puts no version in _meta."""
+def test_standard_mcp_handshake(folder):
+    """Standard MCP clients (such as Antigravity) open with initialize instead of _meta."""
     client = Client(folder)
-    old = client.request("initialize", {"protocolVersion": "2025-11-25", "capabilities": {},
-                                        "clientInfo": {"name": "old", "version": "1"}}, with_meta=False)
-    check("initialize from an old client is refused", old["error"]["code"] == -32602, old)
-    check("the refusal names the version to use", PROTOCOL_VERSION in old["error"]["message"], old)
+
+    # Without initialize or _meta, tool methods are refused, while ping is allowed.
+    uninit = client.request("tools/list", with_meta=False)
+    check("tools/list before initialize is refused", uninit["error"]["code"] == -32602, uninit)
+    check("the refusal names initialize and the stateless version",
+          "Initialize" in uninit["error"]["message"] and PROTOCOL_VERSION in uninit["error"]["message"], uninit)
+    check("ping works in standard mode", client.request("ping", with_meta=False)["result"] == {})
+
+    # Standard handshake negotiates known versions and falls back to the latest supported one.
+    init = client.request("initialize", {"protocolVersion": "2025-11-25", "capabilities": {},
+                                         "clientInfo": {"name": "antigravity", "version": "1"}},
+                          with_meta=False)["result"]
+    check("initialize echoes a supported version", init["protocolVersion"] == "2025-11-25", init)
+    check("initialize declares tools", "tools" in init["capabilities"], init)
+    check("initialize identifies the server", init["serverInfo"]["name"] == "interviewprep", init)
+    check("initialize includes instructions", 0 < len(init["instructions"]) < 2048)
+    check("initialize omits stateless-only fields", "resultType" not in init and "_meta" not in init, init)
+
+    init_older = client.request("initialize", {"protocolVersion": "2024-11-05", "capabilities": {},
+                                               "clientInfo": {"name": "classic", "version": "1"}},
+                                with_meta=False)["result"]
+    check("initialize supports 2024-11-05", init_older["protocolVersion"] == "2024-11-05", init_older)
+
+    init_unknown = client.request("initialize", {"protocolVersion": "2020-01-01", "capabilities": {},
+                                                 "clientInfo": {"name": "ancient", "version": "1"}},
+                                  with_meta=False)["result"]
+    check("unknown classic version falls back to 2025-11-25", init_unknown["protocolVersion"] == "2025-11-25",
+          init_unknown)
 
     client.write('{"jsonrpc":"2.0","method":"notifications/initialized"}')
-    check("a handshake opens nothing", client.request("tools/list", with_meta=False)["error"]["code"] == -32602)
-    check("ping without a version is refused", client.request("ping", with_meta=False)["error"]["code"] == -32602)
-    check("the same process still answers a request with a version",
+
+    listed = client.request("tools/list", with_meta=False)["result"]
+    check("standard tools/list returns all tools", [t["name"] for t in listed["tools"]] == TOOLS)
+    check("every tool schema declares properties", all("properties" in t["inputSchema"] for t in listed["tools"]))
+    check("standard tools/list omits stateless-only fields", "resultType" not in listed, listed)
+
+    called = client.request("tools/call", {"name": "batch_pending", "arguments": {}}, with_meta=False)["result"]
+    check("standard tools/call works", "items" in json.loads(called["content"][0]["text"]), called)
+    check("standard tools/call omits stateless-only fields", "resultType" not in called, called)
+
+    no_args = client.request("tools/call", {"name": "profile_read"}, with_meta=False)["result"]
+    check("standard tools/call tolerates omitted arguments",
+          no_args["content"][0]["text"].startswith("No profile yet"), no_args)
+
+    check("unknown method in standard mode returns -32601",
+          client.request("nope", with_meta=False)["error"]["code"] == -32601)
+    check("unknown tool in standard mode returns -32602",
+          client.request("tools/call", {"name": "nope", "arguments": {}}, with_meta=False)["error"]["code"] == -32602)
+
+    check("the same process still answers a stateless 2026-07-28 request",
           "supportedVersions" in client.request("server/discover")["result"])
     check("closing stdin ends the server cleanly", client.close() == 0)
 
@@ -536,7 +577,7 @@ def test_a_damaged_file_is_left_alone(folder):
 
 
 def main():
-    for test in (test_protocol, test_old_clients_are_refused, test_a_whole_review, test_thinking_and_blanks,
+    for test in (test_protocol, test_standard_mcp_handshake, test_a_whole_review, test_thinking_and_blanks,
                  test_judgements_from_before_stay_as_they_were, test_big_and_broken_files,
                  test_the_coach_can_only_add_checks, test_a_failed_save_keeps_the_old_file,
                  test_a_damaged_file_is_left_alone):

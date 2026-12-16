@@ -26,21 +26,25 @@ using namespace interviewprep;
 static const char* kHelp = R"(interviewprep: spaced repetition and new-face practice for coding interviews
 
 Daily
-  today                         what is queued today
-  more [code|cards] [n]         pull more into today's queue
+  today                         what is queued today, in the section you are working in
+  section [code|top150]         which section you are working in: the Top Interview 150,
+                                or every other problem. The other one is blocked.
+  more [n]                      pull more into today's queue
+  reset-top150                  start the next pass over the Top Interview 150, once
+                                every problem of it has been gone over
   grade <id> <b|y|r> [--secs 900]
                                 record a result, e.g.  grade lc128 r --secs 1500
   attempt <id> [file]           save your code before you run it, from a file
                                 or piped in, e.g.  attempt lc207 < sol.cpp
-  undo [id]                     remove the last grade
+  undo [id]                     remove the last grade, or the reset if that came last
   mock                          two new faces for a 45 minute mock
 
 Look things up
-  show <id>                     one card: where it stands and its history
-  explain <id>                  replay how a card got to where it is
+  show <id>                     one problem: where it stands and its history
+  explain <id>                  replay how a problem got to where it is
   find <text>                   search titles or numbers
   similar <id> [n]              nearest questions by label
-  recommend [code|cards] [n]    what would be picked next (changes nothing)
+  recommend [code|top150] [n]   what would be picked next (changes nothing)
   profile                       your patterns, and the slips your coach sees most
   standing                      your two ratings, and how often each pattern comes up next
 
@@ -49,17 +53,17 @@ Coach
 
 Rules
   rules                         when each check comes due, and the click tables
-  simulate r,b,b [card]         walk a problem (or a card) through clicks, no data touched
+  simulate r,b,b                walk a problem through clicks, no data touched
 
 Setup
-  set <key> <value>             codeCap codeNew codeReviews cardCap cardNew clock company premium
+  set <key> <value>             codeCap codeNew codeReviews section clock company premium
                                 interviewDate, e.g.  set interviewDate 2026-12-15  (or none)
   import <file>                 load an old tracker export
   export                        print your progress as JSON
 
 Options
   --state <file>                progress file (default: the Mac app's)
-  --resources <file>            problems, cards and drills (default: data/resources.json)
+  --resources <file>            the problems and their labels (default: data/resources.json)
   --now 2026-11-06T21:30        pretend it is this time
 
 Edit the rules in core/config.hpp, then: make test
@@ -205,22 +209,37 @@ int main(int argc, char** argv) {
     return response;
   };
   auto cmd = [](const char* name) { return Json::object().set("cmd", name); };
-  auto laneArg = [&](size_t i) {
-    const string lane = arg(i);
-    return lane == "cards" ? "cards" : "code";
+  // The section you are working in with its queue, and one line for the blocked one.
+  auto printToday = [](const Json& r) {
+    const bool list = r["section"].asStr() == SECTION_TOP150;
+    const Json& progress = r["top150"]["list"];
+    if (list) {
+      printf("Pass %d over the Top Interview 150: %d of %d gone over.%s\n", progress["pass"].asInt(),
+             progress["goneOver"].asInt(), progress["total"].asInt(),
+             progress["canReset"].asBool() ? " All done: interviewprep reset-top150 starts the next pass." : "");
+    }
+    printLane(list ? "Top Interview 150" : "Other problems", r[list ? "top150" : "code"]);
+    const Json& other = r[list ? "code" : "top150"];
+    printf("%s is blocked: %d new waiting, %d checks due. Switch with: interviewprep section %s\n",
+           list ? "Other problems" : "Top Interview 150", other["waiting"].asInt(), other["overflow"].asInt(),
+           list ? SECTION_CODE : SECTION_TOP150);
   };
 
   if (command == "today") {
     Json r = run(cmd("today"));
     printf("%s, study day %d\n\n", r["date"].asStr().c_str(), r["day"].asInt());
-    printLane("Problems", r["code"]);
-    printLane("Cards", r["cards"]);
+    printToday(r);
+  } else if (command == "section") {
+    if (!arg(1).empty()) run(cmd("settings").set("set", Json::object().set("section", arg(1))));
+    printToday(run(cmd("today")));
   } else if (command == "more") {
-    Json request = cmd("more").set("lane", laneArg(1));
-    if (!arg(2).empty()) request.set("n", atoi(arg(2).c_str()));
-    Json r = run(request);
-    printLane("Problems", r["code"]);
-    printLane("Cards", r["cards"]);
+    Json request = cmd("more");
+    if (!arg(1).empty()) request.set("n", atoi(arg(1).c_str()));
+    printToday(run(request));
+  } else if (command == "reset-top150") {
+    Json r = run(cmd("top150-reset"));
+    printf("Pass %d over the Top Interview 150 starts now. Undo takes it back.\n\n", r["top150"]["list"]["pass"].asInt());
+    printToday(r);
   } else if (command == "grade") {
     if (arg(1).empty() || arg(2).empty()) { fputs("Usage: interviewprep grade <id> <b|y|r>\n", stderr); return 1; }
     Json request = cmd("grade").set("id", arg(1)).set("grade", arg(2));
@@ -260,13 +279,15 @@ int main(int argc, char** argv) {
   } else if (command == "undo") {
     Json request = cmd("undo");
     if (!arg(1).empty()) request.set("id", arg(1));
-    printf("Removed the last grade on %s.\n", run(request)["id"].asStr().c_str());
+    const Json r = run(request);
+    if (r["reset"].asBool()) puts("Took back the reset of the Top Interview 150. The pass before it is back.");
+    else printf("Removed the last grade on %s.\n", r["id"].asStr().c_str());
   } else if (command == "mock") {
     Json r = run(cmd("mock"));
     printf("%d minutes, labels hidden:\n", r["minutes"].asInt());
     for (const Json& item : r["items"].items()) printf("  %s\n", item["url"].asStr().c_str());
   } else if (command == "show") {
-    const Json c = run(cmd("card").set("id", arg(1)))["card"];
+    const Json c = run(cmd("problem").set("id", arg(1)))["problem"];
     printf("%s  %s\n%s. %s.\n", c["id"].asStr().c_str(), c["title"].asStr().c_str(),
                 c["position"].asStr().c_str(), c["next"].asStr().c_str());
     if (c.has("url")) printf("%s\n", c["url"].asStr().c_str());
@@ -274,7 +295,6 @@ int main(int argc, char** argv) {
     for (const Json& p : c["patterns"].items()) patterns += (patterns.empty() ? "" : ", ") + p["name"].asStr();
     if (!patterns.empty()) printf("Patterns: %s\n", patterns.c_str());
     if (!c["idea"].asStr().empty()) printf("Idea: %s\nPitfall: %s\n", c["idea"].asStr().c_str(), c["pitfall"].asStr().c_str());
-    if (!c["answer"].asStr().empty()) printf("Answer: %s\n", c["answer"].asStr().c_str());
     for (const Json& h : c["history"].items()) printf("  %s  %s\n", h["date"].asStr().c_str(), h["grade"].asStr().c_str());
   } else if (command == "explain") {
     Json r = run(cmd("explain").set("id", arg(1)));
@@ -293,18 +313,22 @@ int main(int argc, char** argv) {
       printItem(row, false);
     }
   } else if (command == "recommend") {
-    Json request = cmd("recommend").set("lane", laneArg(1));
-    if (!arg(2).empty()) request.set("n", atoi(arg(2).c_str()));
+    // "recommend 5", "recommend top150" or "recommend top150 5". With no section, the one you are working in.
+    const bool named = arg(1) == SECTION_CODE || arg(1) == SECTION_TOP150;
+    Json request = cmd("recommend");
+    if (named) request.set("lane", arg(1));
+    const string count = arg(named ? 2 : 1);
+    if (!count.empty()) request.set("n", atoi(count.c_str()));
     const Json r = run(request);
     for (const Json& row : r["rows"].items()) printItem(row, true);
   } else if (command == "profile") {
     Json r = run(cmd("insights"));
     for (const Json& note : r["notes"].items()) printf("- %s\n", note["text"].asStr().c_str());
     // The two ratings: `idea` sets how hard a pattern's next problem is, `code` how often it comes up.
-    printf("\n%-34s %5s %5s %5s %5s %5s %6s %6s %s\n", "Pattern", "cold", "rev", "drill", "card", "mast", "idea", "code", "seen");
+    printf("\n%-34s %5s %5s %5s %6s %6s %s\n", "Pattern", "cold", "rev", "mast", "idea", "code", "seen");
     for (const Json& p : r["patterns"].items()) {
       printf("%-34s", p["name"].asStr().c_str());
-      printRate(p["cold"]); printRate(p["review"]); printRate(p["drill"]); printRate(p["flash"]);
+      printRate(p["cold"]); printRate(p["review"]);
       printf(" %4d%% %6d %6d %d/%d%s\n", static_cast<int>(p["mastery"].asNum() * 100 + 0.5), p["rating"].asInt(),
              p["codeRating"].asInt(), p["seen"].asInt(), p["total"].asInt(),
                   p["memorizing"].asBool() ? "  memorizing" : "");
@@ -353,10 +377,9 @@ int main(int argc, char** argv) {
       }
       return s;
     };
-    for (const char* kind : {"problems", "cards"}) {
-      const Json& schedule = r[kind];
-      printf("%s%s\n", kind[0] == 'p' ? "Problems" : "Cards",
-                  schedule["blueAfterLast"].asBool() ? ": past the last Red or Yellow check come Blue's" : ": gone after the last check");
+    {
+      const Json& schedule = r["problems"];
+      puts("A problem is gone after the last check of its track.");
       for (const char* track : {"red", "yellow", "blue"}) {
         printf("  %-7s checks after %s days\n", track, list(schedule["checks"][track]).c_str());
       }
@@ -368,18 +391,19 @@ int main(int argc, char** argv) {
       puts("");
     }
     printf("Clock: %s days. A day starts at %d:00.\n", r["clock"].asStr().c_str(), r["rollover"].asInt());
-    printf("Daily queue: %d problems (%d new, at most %d checks), %d cards (%d new).\n", r["codeCap"].asInt(),
-                r["codeNew"].asInt(), r["codeReviews"].asInt(), r["cardCap"].asInt(), r["cardNew"].asInt());
+    printf("Daily queue, in either section: %d problems (%d new, at most %d checks). You are working in %s.\n",
+           r["codeCap"].asInt(), r["codeNew"].asInt(), r["codeReviews"].asInt(),
+           r["section"].asStr() == SECTION_TOP150 ? "the Top Interview 150" : "the other problems");
   } else if (command == "simulate") {
     Json clicks = Json::array();
     stringstream stream(arg(1));
     string click;
     while (getline(stream, click, ',')) clicks.push(click);
-    printSteps(run(cmd("simulate").set("clicks", clicks).set("kind", arg(2) == "card" ? "card" : "problem"))["steps"]);
+    printSteps(run(cmd("simulate").set("clicks", clicks))["steps"]);
   } else if (command == "set") {
     const string key = arg(1), value = arg(2);
     Json fields = Json::object();
-    if (key == "clock" || key == "company") fields.set(key, value);
+    if (key == "clock" || key == "company" || key == "section") fields.set(key, value);
     else if (key == "interviewDate") fields.set(key, value == "none" ? "" : value);
     else if (key == "premium") fields.set(key, value == "true" || value == "1" || value == "on");
     else fields.set(key, atoi(value.c_str()));

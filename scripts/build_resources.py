@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Builds data/resources.json: every coding problem and card, with labels.
+"""Builds data/resources.json: every coding problem, with labels.
 
 Inputs
   data/raw/lc-mini/leetcode_questions_mini.json   every LeetCode problem and its topics
@@ -9,7 +9,7 @@ Inputs
   data/problem_notes.json                         key idea, pitfall and exact patterns
   data/topics.json                                finer topics under the patterns
   data/topic_labels.json                          which finer topics each problem uses
-  data/decks/*.json                               trivia cards and drills
+  data/top_interview_150.json                     LeetCode's Top Interview 150 study plan, in its order
 
 Run with: make resources
 
@@ -48,15 +48,8 @@ ALGORITHM_PATTERNS = [
     ("divide-and-conquer", "Divide and conquer"), ("design", "Design a class"), ("simulation", "Simulation"),
 ]
 
-TOPIC_PATTERNS = [
-    ("complexity", "Complexity"), ("cpp", "C++"), ("os", "Operating systems"),
-    ("concurrency", "Concurrency"), ("networking", "Networking"), ("databases", "Databases"),
-    ("system-design", "System design"),
-]
-
-# Order here is the order decks appear in the apps.
-DECK_ORDER = ["signals", "templates", "stl", "bugs", "edges", "complexity", "cpp", "os",
-              "concurrency", "networking", "databases", "system-design"]
+# LeetCode's Concurrency exercises. Not an algorithm pattern, so the picker never draws from it.
+OTHER_PATTERNS = [("concurrency", "Concurrency")]
 
 # Companies carried into the resources, as (folder name, slug).
 COMPANIES = [
@@ -276,51 +269,6 @@ def estimate_rating(model, difficulty, ac):
     return mean_y + slope * (x - mean_x)
 
 
-# ── Decks ──────────────────────────────────────────────────────────────────
-
-def load_decks(pattern_index):
-    decks = []
-    cards = []
-    seen_ids = set()
-    problems = []
-    skills = {"recog", "idea", "impl", "edge", "syntax", "speed", "explain"}
-    for slug in DECK_ORDER:
-        path = os.path.join(DATA, "decks", slug + ".json")
-        if not os.path.exists(path):
-            print(f"  deck missing, skipped: {slug}")
-            continue
-        with open(path, encoding="utf8") as f:
-            deck = json.load(f)
-        decks.append({"slug": slug, "title": deck.get("title", slug)})
-        for card in deck["cards"]:
-            card_id = card.get("id", "?")
-            if card_id in seen_ids:
-                problems.append(f"{card_id}: duplicate id")
-            seen_ids.add(card_id)
-            for field in ("q", "a", "type", "skill"):
-                if not card.get(field):
-                    problems.append(f"{card_id}: missing {field}")
-            if card.get("type") not in ("flash", "drill"):
-                problems.append(f"{card_id}: bad type")
-            if card.get("type") == "drill" and not card.get("code"):
-                problems.append(f"{card_id}: drill with no code")
-            if card.get("skill") not in skills:
-                problems.append(f"{card_id}: bad skill {card.get('skill')}")
-            indexes = []
-            for pattern in card.get("patterns", []):
-                if pattern not in pattern_index:
-                    problems.append(f"{card_id}: unknown pattern {pattern}")
-                else:
-                    indexes.append(pattern_index[pattern])
-            item = {"id": card_id, "type": card["type"], "deck": slug, "q": card["q"], "a": card["a"],
-                    "patterns": indexes, "skill": card["skill"], "level": card.get("level", 2)}
-            for optional in ("qcode", "code", "bug"):
-                if card.get(optional):
-                    item[optional] = card[optional]
-            cards.append(item)
-    return decks, cards, problems
-
-
 # ── Finer topics ───────────────────────────────────────────────────────────
 
 def load_topics(pattern_index, algorithm):
@@ -356,7 +304,7 @@ def load_topics(pattern_index, algorithm):
 # ── Main ───────────────────────────────────────────────────────────────────
 
 def main():
-    all_patterns = ALGORITHM_PATTERNS + TOPIC_PATTERNS
+    all_patterns = ALGORITHM_PATTERNS + OTHER_PATTERNS
     pattern_index = {slug: i for i, (slug, _) in enumerate(all_patterns)}
     algorithm = {slug for slug, _ in ALGORITHM_PATTERNS}
 
@@ -369,6 +317,11 @@ def main():
     notes_path = os.path.join(DATA, "problem_notes.json")
     notes = read_json("problem_notes.json") if os.path.exists(notes_path) else {}
     topics, topic_index, topic_labels, topic_errors = load_topics(pattern_index, algorithm)
+    # The Top Interview 150 list: each problem's place in it, from 1.
+    top150 = {}
+    for group in read_json("top_interview_150.json"):
+        for number in group["problems"]:
+            top150.setdefault(number, len(top150) + 1)
     company_frequency, overall = load_company_frequency()
     frequency = percentile_ranks(overall)
 
@@ -430,6 +383,8 @@ def main():
             record["x"] = 1
         if number in curated:
             record["k"] = curated[number]["tier"]
+        if number in top150:
+            record["i"] = top150[number]
         finer = [topic_index[label] for label in labels if label in topic_index]
         if finer:
             record["u"] = finer
@@ -440,9 +395,15 @@ def main():
             record["o"] = [note.get("idea", ""), note.get("pitfall", ""), note.get("time", ""), note.get("space", "")]
         problems.append(record)
 
-    decks, cards, deck_problems = load_decks(pattern_index)
     missing = set(curated) - {p["n"] for p in problems}
-    errors = list(deck_problems) + topic_errors
+    errors = list(topic_errors)
+    listed = {p["n"]: p for p in problems if "i" in p}
+    if set(top150) - set(listed):
+        errors.append(f"Top Interview 150 problems not in the catalog: {sorted(set(top150) - set(listed))}")
+    # The picker draws by main pattern, so one it never draws from would leave a problem out of every pass.
+    unreachable = [n for n, p in listed.items() if all_patterns[p["p"][0]][0] not in algorithm]
+    if unreachable:
+        errors.append(f"Top Interview 150 problems whose main pattern is not an algorithm: {sorted(unreachable)}")
     if unknown_notes:
         errors.append(f"problem_notes.json uses unknown patterns: {sorted(set(unknown_notes))}")
     if missing:
@@ -458,9 +419,7 @@ def main():
         "topics": topics,
         "tags": tag_names,
         "companies": [{"slug": slug, "name": name} for name, slug in COMPANIES],
-        "decks": decks,
         "problems": problems,
-        "cards": cards,
     }
     out = os.path.join(DATA, "resources.json")
     with open(out, "w", encoding="utf8") as f:
@@ -472,7 +431,7 @@ def main():
     finer = sum(1 for p in problems if "u" in p)
     print(f"{len(problems)} problems ({rated} with a real contest rating, {noted} with notes, "
           f"{finer} with finer topics from {len(topics)}), "
-          f"{len(cards)} cards in {len(decks)} decks, {size:.2f} MB")
+          f"{len(listed)} on the Top Interview 150 list, {size:.2f} MB")
 
 
 if __name__ == "__main__":

@@ -77,7 +77,7 @@ extension View {
     }
 }
 
-/// Card text with `backticks` rendered as code, at `codeSize` points.
+/// Problem text with `backticks` rendered as code, at `codeSize` points.
 func styledText(_ text: String, codeSize: CGFloat = 13.5) -> AttributedString {
     var result = AttributedString()
     for (index, part) in text.components(separatedBy: "`").enumerated() {

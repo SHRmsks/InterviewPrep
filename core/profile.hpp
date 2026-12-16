@@ -1,18 +1,14 @@
 /*
 profile.hpp — what your click history says about you.
 
-Built fresh from the log, per pattern, along four separate lines of evidence:
+Built fresh from the log, per pattern, along two separate lines of evidence:
 
   cold     first attempt at a problem      can you do it when you have not seen it
   review   later attempts at a problem     can you repeat it (may be memorized)
-  drill    typed code from memory          can you produce it
-  flash    flip cards                      can you recognize and explain it
 
-Keeping these apart is the point. Comparing them shows gaps a single score
-hides: review well above cold means memorizing, flash well above cold means
-you can explain it but not code it.
+Keeping these apart is the point: review well above cold means memorizing.
 
-Those four count the thinking. A first try is also kept by whether the code
+Those two count the thinking. A first try is also kept by whether the code
 worked, for the pattern it was mainly about: that is what the picker's pull
 reads (section 7 of config.hpp).
 */
@@ -85,12 +81,17 @@ struct Evidence {
 };
 
 struct PatternStats {
-  Evidence cold, review, drill, flash;
+  Evidence cold, review;
   Evidence code;                    // first tries with this as the main pattern, by whether the code worked
   int attempts = 0;
   int coldPasses = 0;               // raw counts, for display
   int coldAttempts = 0;             // first tries with this as the main pattern
-  double recentSolved = 0;          // those in the last RECENT_DAYS, each counted by how it went
+  /*
+  Those in the last RECENT_DAYS, each counted by how it went. A problem of the
+  Top Interview 150 met again in a later pass counts here too: it is new to
+  that pass.
+  */
+  double recentSolved = 0;
 
   // Beta(alpha, beta) belief that you get the thinking right cold.
   double alpha = 1;
@@ -101,7 +102,7 @@ struct PatternStats {
   After a zero-clue attempt (a blank, or recognised: no, with the key step not
   found on your own) the pattern starts over: 1 while its new problems are
   Easy, 2 for a Medium once you find a key step yourself, back to 0 with the
-  next. Its templates come first among the drills meanwhile.
+  next.
   */
   int startOverStep = 0;
   bool startingOver() const { return startOverStep > 0; }
@@ -131,7 +132,7 @@ inline constexpr int NEED_COUNT = FLAW_COUNT + 2;
 // A finer topic: how your first tries that used it went, for the subpattern step of a pick.
 struct TopicStats {
   Evidence firstTries;              // whether the code worked, decayed
-  double recentSolved = 0;          // first tries using it in the last RECENT_DAYS, each counted by how it went
+  double recentSolved = 0;          // in the last RECENT_DAYS, as PatternStats::recentSolved counts them
 };
 
 struct Profile {
@@ -150,12 +151,11 @@ struct Profile {
 
   /*
   Signs of each need, decayed like everything else: each judged attempt that
-  showed a flaw, each judged attempt's missing thinking credit, each attempt
-  over its time box, and a little for each missed card from a deck that drills
-  one.
+  showed a flaw, each judged attempt's missing thinking credit, and each
+  attempt over its time box.
   */
   array<double, NEED_COUNT> needs{};
-  // The same signs, by the pattern they showed up on, so drills go there.
+  // The same signs, by the pattern they showed up on.
   array<vector<double>, NEED_COUNT> needPatterns;
   array<int, FLAW_COUNT> flawCounts{};   // raw counts, for display
   int judgedWithCode = 0;                // raw count, for display
@@ -167,12 +167,6 @@ struct Profile {
 // `events` must be in date order. `judged` is the coach's log, when there is one.
 Profile buildProfile(const Resources& resources, const vector<Event>& events, const Clock& clock, int today,
                      const JudgedMap* judged = nullptr);
-
-// Whether any card drills a need. A flaw that only shows in your rates has none.
-bool needHasDrills(int need);
-
-// Whether a card is one that drills a need: its deck, and for thinking, its skill.
-bool cardDrills(int need, const Question& card);
 
 // "off-by-one", ..., "seeing-the-pattern", "finding-the-key-step"
 const char* needSlug(int need);

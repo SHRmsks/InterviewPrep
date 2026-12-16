@@ -256,7 +256,7 @@ vector<Engine::Waiting> Engine::waitingForJudgement(const set<string>& judged) c
   set<string> gradedBefore, listed;
   for (size_t e = 0; e < events_.size(); ++e) {
     const int index = resources_.indexOf(events_[e].id);
-    if (index < 0 || resources_.questions()[index].kind != Kind::Problem) continue;
+    if (index < 0) continue;   // a problem since removed, or a reset's line
     const bool firstTry = gradedBefore.insert(events_[e].id).second;
     const string key = gradeKey(events_[e].id, formatDate(events_[e].date));
     if (judged.count(key) == 0 && listed.insert(key).second) waiting.push_back({e, index, firstTry});
@@ -318,10 +318,10 @@ Json Engine::cmdPending(const Json& r, int date) {
   Json items = Json::array();
   for (size_t k = 0; k < waiting.size() && static_cast<int>(k) < BATCH_SIZE; ++k) {
     const Event& e = events_[waiting[k].event];
-    const Json card = detail(waiting[k].question, date);
+    const Json problem = detail(waiting[k].question, date);
     Json item = Json::object();
-    item.set("problem", e.id).set("date", formatDate(e.date)).set("title", card["title"]).set("url", card["url"]);
-    item.set("level", card["level"]).set("rating", card["rating"]).set("timebox_min", card["timebox"]);
+    item.set("problem", e.id).set("date", formatDate(e.date)).set("title", problem["title"]).set("url", problem["url"]);
+    item.set("level", problem["level"]).set("rating", problem["rating"]).set("timebox_min", problem["timebox"]);
     item.set("first_try", waiting[k].firstTry).set("grade", clickName(e.click));
     if (e.secs) item.set("secs", e.secs);
     if (e.hinted) item.set("hinted", true);
@@ -330,13 +330,13 @@ Json Engine::cmdPending(const Json& r, int date) {
     if (!e.gaps.empty()) item.set("your_gaps", arrayOf(e.gaps));
     if (!e.bug.empty()) item.set("your_bug", e.bug);
     Json patterns = Json::array();
-    for (const Json& p : card["patterns"].items()) patterns.push(p["slug"]);
+    for (const Json& p : problem["patterns"].items()) patterns.push(p["slug"]);
     item.set("resources_patterns", patterns);
     Json topics = Json::array();
     for (int t : resources_.questions()[waiting[k].question].topics) topics.push(resources_.topics()[t].slug);
     if (topics.size() > 0) item.set("resources_topics", topics);
-    if (!card["idea"].asStr().empty()) item.set("idea", card["idea"]);
-    if (!card["pitfall"].asStr().empty()) item.set("pitfall", card["pitfall"]);
+    if (!problem["idea"].asStr().empty()) item.set("idea", problem["idea"]);
+    if (!problem["pitfall"].asStr().empty()) item.set("pitfall", problem["pitfall"]);
     const auto old = earlier.find(gradeKey(e.id, formatDate(e.date)));
     if (old != earlier.end()) item.set("earlier_judgement", earlierJudgement(old->second));
     item.set("attempts", arrayOf(attempts[waiting[k].event]));

@@ -4,7 +4,6 @@ import Observation
 
 enum AppSection: String, CaseIterable, Identifiable {
     case today = "Today"
-    case decks = "Decks"
     case library = "Library"
     case insights = "Insights"
 
@@ -13,35 +12,32 @@ enum AppSection: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .today: return "sun.max"
-        case .decks: return "rectangle.stack"
         case .library: return "books.vertical"
         case .insights: return "chart.bar"
         }
     }
 }
 
-/// One run through a list of cards.
+/// One run through a list of problems.
 @Observable
 final class StudySession {
     enum Phase { case front, back, finished }
 
-    var items: [Card]
+    var items: [Problem]
     var index = 0
     var phase: Phase = .front
-    var card: Card?
-    var typed = ""
-    var diff: DiffReply?
+    var problem: Problem?
     var started = Date()
     var grade: String?
     var moved: String?
     var undoable: String?
     var hinted = false
-    var attemptNote: String?   // what the last paste saved on this card
+    var attemptNote: String?   // what the last paste saved on this problem
     var pastedCode: String?
     let isMock: Bool
     let mockEnds: Date?
 
-    init(items: [Card], mockMinutes: Int? = nil) {
+    init(items: [Problem], mockMinutes: Int? = nil) {
         self.items = items
         isMock = mockMinutes != nil
         mockEnds = mockMinutes.map { Date().addingTimeInterval(Double($0) * 60) }
@@ -72,6 +68,8 @@ final class AppModel {
     var hasLastReview = false
     var reviewText: String?    // shown on Today while set
     var reviewInClaude = false // the review opened as a chat, waiting for you to send it
+    var coachProvider: CoachProvider = CoachProvider.load()
+    var claudeSignIn: ClaudeSignIn = .unknown
 
     /// Swapped by the debug driver, so a test run leaves your clipboard alone.
     @ObservationIgnored var clipboard = NSPasteboard.general
@@ -85,6 +83,7 @@ final class AppModel {
     @ObservationIgnored private var reloadQueued = false
     @ObservationIgnored private var reloading = false
     @ObservationIgnored private var watcher: FolderWatcher?
+    @ObservationIgnored private var signInTask: Task<Void, Never>?
 
     init() {
         load()
@@ -95,6 +94,11 @@ final class AppModel {
         let center = NotificationCenter.default
         center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             self?.note(.disk)
+            // You may have signed in somewhere else, such as Terminal.
+            if self?.claudeSignIn == .needed { self?.checkClaudeSignIn() }
+        }
+        center.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.cancelClaudeSignIn()
         }
         center.addObserver(forName: .NSCalendarDayChanged, object: nil, queue: .main) { [weak self] _ in
             self?.note(.day)
@@ -258,21 +262,24 @@ final class AppModel {
         hasLastReview = Storage.text(at: rules.lastReviewFile) != nil
     }
 
+    func setCoachProvider(_ provider: CoachProvider) {
+        coachProvider = provider
+        UserDefaults.standard.set(provider.rawValue, forKey: CoachProvider.storageKey)
+        if provider != .claude { reviewInClaude = false }
+    }
+
     func startReview() {
         guard !reviewRunning, reviewWaiting > 0 else { return }
+        let provider = coachProvider
         reviewRunning = true
         reviewInClaude = false
         Task { @MainActor in
             do {
-                let text = try await Reviewer.run()
+                let text = try await Reviewer.run(provider: provider)
                 if let rules, (try? Storage.save(text, at: rules.lastReviewFile)) != nil { hasLastReview = true }
                 reviewText = text
             } catch is Reviewer.SignInNeeded {
-                reviewInClaude = Reviewer.chatLink.map(openLink) ?? false
-                if !reviewInClaude {
-                    errorText = "Claude Code can't sign in, and the Claude app wouldn't open. "
-                        + "Your problems are still waiting."
-                }
+                claudeSignIn = .needed
             } catch {
                 errorText = "\(error.localizedDescription) Your problems are still waiting."
             }
@@ -281,24 +288,76 @@ final class AppModel {
         }
     }
 
+    /// The way round a sign-in: a chat in the Claude app, on that app's own sign-in.
+    func reviewInClaudeApp() {
+        reviewInClaude = Reviewer.chatLink.map(openLink) ?? false
+        if !reviewInClaude { errorText = "The Claude app wouldn't open. Your problems are still waiting." }
+    }
+
+    /// Asks Claude Code, not a model, so it costs nothing.
+    func checkClaudeSignIn() {
+        guard signInTask == nil else { return }
+        Task { @MainActor in
+            let found = await ClaudeCode.signInStatus()
+            if signInTask == nil { claudeSignIn = found }
+        }
+    }
+
+    /// Opens Claude's sign-in page in your browser and waits for you to finish there.
+    func signInToClaude() {
+        guard signInTask == nil else { return }
+        claudeSignIn = .waiting
+        // Quitting has to stop Claude Code too, or it would wait on by itself.
+        let activity = ProcessInfo.processInfo.beginActivity(
+            options: [.suddenTerminationDisabled, .automaticTerminationDisabled], reason: "Signing in to Claude Code")
+        signInTask = Task { @MainActor in
+            do {
+                try await ClaudeCode.signIn()
+                reviewInClaude = false
+            } catch is CancellationError {
+            } catch {
+                errorText = error.localizedDescription
+            }
+            ProcessInfo.processInfo.endActivity(activity)
+            signInTask = nil
+            checkClaudeSignIn()   // in a task of its own: this one may be cancelled, and would stop the check
+        }
+    }
+
+    func cancelClaudeSignIn() {
+        signInTask?.cancel()
+    }
+
     func openLastReview() {
         reviewText = rules.flatMap { Storage.text(at: $0.lastReviewFile) }
     }
 
     var leftToday: Int {
         guard let today else { return 0 }
-        return (today.code.items + today.cards.items).filter { $0.doneToday == nil }.count
+        return today.lane.items.filter { $0.doneToday == nil }.count
     }
 
     // MARK: Queue
 
-    func start(lane: String) {
+    /// Starts on the queue of the section you are working in.
+    func start() {
         guard let today else { return }
-        begin(lane == "code" ? today.code.items : today.cards.items)
+        begin(today.lane.items)
     }
 
-    func pullMore(lane: String) {
-        send(["cmd": "more", "lane": lane], as: Envelope.self)
+    func pullMore() {
+        send(["cmd": "more"], as: Envelope.self)
+    }
+
+    /// Turns to the other section. The one you leave is blocked, with its queue as it stands.
+    func choose(section: String) {
+        guard section != today?.section else { return }
+        apply(settings: ["section": section])
+    }
+
+    /// Starts the next pass over the Top Interview 150. The core refuses until every problem has been gone over.
+    func resetTop150() {
+        send(["cmd": "top150-reset"], as: Envelope.self)
     }
 
     func startMock() {
@@ -309,22 +368,12 @@ final class AppModel {
         openCurrent()
     }
 
-    func study(deck: String) {
-        guard let reply = send(["cmd": "session", "deck": deck, "n": 20], as: ItemsReply.self) else { return }
-        begin(reply.items)
-    }
-
-    func study(pattern: String) {
-        guard let reply = send(["cmd": "session", "pattern": pattern, "n": 20], as: ItemsReply.self) else { return }
-        begin(reply.items)
-    }
-
     func open(id: String) {
-        guard let reply = send(["cmd": "card", "id": id], as: CardReply.self) else { return }
-        begin([reply.card])
+        guard let reply = send(["cmd": "problem", "id": id], as: ProblemReply.self) else { return }
+        begin([reply.problem])
     }
 
-    private func begin(_ items: [Card]) {
+    private func begin(_ items: [Problem]) {
         let pending = items.filter { $0.doneToday == nil }
         let list = pending.isEmpty ? items : pending
         guard !list.isEmpty else { return }
@@ -341,13 +390,11 @@ final class AppModel {
     private func openCurrent() {
         guard let s = session else { return }
         let item = s.items[s.index]
-        guard var card = send(["cmd": "card", "id": item.id], as: CardReply.self)?.card else { return }
-        card.slot = item.slot
-        card.why = item.why
-        s.card = card
+        guard var problem = send(["cmd": "problem", "id": item.id], as: ProblemReply.self)?.problem else { return }
+        problem.slot = item.slot
+        problem.why = item.why
+        s.problem = problem
         s.phase = .front
-        s.typed = ""
-        s.diff = nil
         s.grade = nil
         s.hinted = false
         s.attemptNote = nil
@@ -358,10 +405,10 @@ final class AppModel {
     /// Saves what is on the clipboard as your code for the open problem. Only
     /// before the notes are shown, so the file is what you wrote on your own.
     func pasteAttempt() {
-        guard let s = session, s.phase == .front, let card = s.card, card.isProblem else { return }
+        guard let s = session, s.phase == .front, let problem = s.problem else { return }
         let code = clipboard.string(forType: .string) ?? ""
         if code == s.pastedCode { return }  // a double press saves once
-        let request: [String: Any] = ["cmd": "attempt", "id": card.id, "code": code]
+        let request: [String: Any] = ["cmd": "attempt", "id": problem.id, "code": code]
         guard var reply = send(request, as: AttemptReply.self) else { return }
         do {
             // The day's file as it stands, so the core can number this paste. The paste is appended.
@@ -380,10 +427,7 @@ final class AppModel {
     }
 
     func reveal() {
-        guard let s = session, s.phase == .front, let card = s.card else { return }
-        if card.isDrill {
-            s.diff = send(["cmd": "diff", "typed": s.typed, "reference": card.code ?? ""], as: DiffReply.self)
-        }
+        guard let s = session, s.phase == .front, s.problem != nil else { return }
         s.phase = .back
     }
 
@@ -394,13 +438,12 @@ final class AppModel {
     }
 
     func commit() {
-        guard let s = session, let card = s.card, let grade = s.grade else { return }
-        var request: [String: Any] = ["cmd": "grade", "id": card.id, "grade": grade,
-                                      "hinted": s.hinted, "mock": s.isMock]
-        if card.isProblem { request["secs"] = Int(Date().timeIntervalSince(s.started)) }
+        guard let s = session, let problem = s.problem, let grade = s.grade else { return }
+        let request: [String: Any] = ["cmd": "grade", "id": problem.id, "grade": grade, "hinted": s.hinted,
+                                      "mock": s.isMock, "secs": Int(Date().timeIntervalSince(s.started))]
         guard let reply = send(request, as: GradeReply.self) else { return }
         s.moved = "\(reply.after). \(reply.next)."
-        s.undoable = card.id
+        s.undoable = problem.id
         if s.index + 1 >= s.items.count {
             s.phase = .finished
         } else {
@@ -419,8 +462,8 @@ final class AppModel {
     }
 
     func hideCurrent() {
-        guard let s = session, let card = s.card else { return }
-        send(["cmd": "hide", "id": card.id], as: Envelope.self)
+        guard let s = session, let problem = s.problem else { return }
+        send(["cmd": "hide", "id": problem.id], as: Envelope.self)
         s.items.remove(at: s.index)
         if s.index >= s.items.count {
             exitSession()
