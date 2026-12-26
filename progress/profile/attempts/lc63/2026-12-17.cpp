@@ -1,0 +1,18 @@
+// ── Paste 1 at 10:05 ──
+class Solution {
+public:
+    int uniquePathsWithObstacles(vector<vector<int>>& obstacleGrid) {
+        vector<vector<int>> dp(obstacleGrid.size()+1, vector<int>(obstacleGrid[0].size()+1, 0)); 
+        dp[1][0]=1; 
+        for (int i =1; i <= obstacleGrid.size(); i++){
+            for (int j =1; j<= obstacleGrid[0].size(); j++){
+                if (obstacleGrid[i-1][j-1]== 1) continue; 
+                dp[i][j]= dp[i][j-1]+ dp[i-1][j]; 
+            }
+        }
+
+
+       
+        return dp[obstacleGrid.size()][obstacleGrid[0].size()]; 
+    }
+};
