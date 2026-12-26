@@ -428,8 +428,8 @@ What this is and isn't:
   whole. Quit the old app first, or its next save starts a new `Coldstart` folder.
 - A problem keeps one grade per day. Grading it again the same day replaces the
   first grade, so a misclick is easy to fix. Your pasted code is never replaced.
-- All of this stays on this Mac, so copy the `InterviewPrep` folder somewhere else if
-  you want a second copy.
+- All of this stays on this Mac until you run `make save-progress`. See
+  [Two Macs](#two-macs).
 - Your code goes in a `profile/attempts` folder beside that file, one plain file
   per problem per day, such as `profile/attempts/lc207/2026-11-06.cpp`, with every
   paste of that day in order under a `// ── Paste 2 at 21:40 ──` line. Paste once
@@ -440,12 +440,34 @@ What this is and isn't:
   overwritten, and saving never touches your progress. The website doesn't save
   attempts yet.
 - The coach's notes sit in the same `profile` folder. They stay on your machine,
-  apart from what your MCP client reads and sends to its model.
+  apart from what your MCP client reads and sends to its model, and what
+  `make save-progress` pushes.
 - The website saves to your account when it runs as a Claude artifact, and to the
   browser otherwise. Open tabs and devices on the same account stay in step.
 - The Mac app and the website do not sync with each other. Both can export and
   import progress in Settings, and the file format is the same, so you can move
   your progress across by hand. Pick one as your daily driver.
+
+### Two Macs
+
+Git carries your record between them: grades, settings, pasted code and the coach's
+judgements, in `progress/`. Anyone who can see the repository can read it.
+
+```sh
+make save-progress    # when you finish on one Mac
+make load-progress    # before you start on the other
+```
+
+- On a new Mac, clone the repository, install the app from the same version of the
+  code, then run `make load-progress`. The app can stay open: it takes the new record
+  in by itself.
+- Each command first pulls, and saving also pushes. Only `progress/` is committed,
+  though the push takes any other commits you haven't pushed yet along with it.
+- If you practised on both Macs without syncing in between, neither copy replaces the
+  other. The command stops, shows both, and you pick one with `REPLACE=1`. The two are
+  not merged. The one you drop stays in git history or in a backup beside the data folder.
+- In `progress/state.json` every grade has its own line, so `git log -p progress/state.json`
+  reads as a diary of what you did.
 
 To work on the Mac app in Xcode, run `open Package.swift`.
 

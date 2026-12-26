@@ -10,6 +10,9 @@
 #   make mac-check  only that check: what this Mac is missing for `make mac`
 #   make dmg        a disk image to hand to other people, dist/InterviewPrep.dmg
 #   make all        everything above
+#
+#   make save-progress   your practice record on this Mac, committed and pushed
+#   make load-progress   the newest practice record on GitHub, onto this Mac
 
 CXX      ?= clang++
 NO_MOVE_WARNING := -Wno-unqualified-std-cast-call
@@ -22,7 +25,7 @@ CORE_HDR := $(wildcard core/*.hpp) core/capi.h
 CLI_SRC  := cli/main.cpp cli/mcp.cpp
 CLI_HDR  := $(wildcard cli/*.hpp)
 
-.PHONY: all cli test sim resources wasm web mac mac-check dmg clean
+.PHONY: all cli test sim resources wasm web mac mac-check dmg clean save-progress load-progress
 
 all: test cli resources web mac
 
@@ -40,6 +43,7 @@ build/test_engine: $(CORE_SRC) tests/test_engine.cpp $(CORE_HDR)
 test: build/test_engine build/interviewprep
 	./build/test_engine
 	python3 -I tests/test_mcp.py
+	python3 -I tests/test_progress.py
 
 build/sim_recommender: $(CORE_SRC) tests/sim_recommender.cpp $(CORE_HDR)
 	@mkdir -p build
@@ -84,6 +88,17 @@ mac:
 
 dmg: mac
 	./scripts/build_dmg.sh
+
+# Pulling first means the script compares against the newest copy, and that the
+# push can't be turned away. REPLACE=1 says which side to keep; see the script.
+save-progress:
+	git pull --quiet --ff-only origin main
+	python3 -I scripts/progress.py save $(if $(REPLACE),--replace)
+	git push --quiet origin HEAD:main
+
+load-progress:
+	git pull --quiet --ff-only origin main
+	python3 -I scripts/progress.py load $(if $(REPLACE),--replace)
 
 clean:
 	rm -rf build dist mac/.build web/core.wasm
