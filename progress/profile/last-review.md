@@ -1,12 +1,10 @@
-I've judged and saved all 10 problems and committed the profile. The queue held 13, so 3 are still waiting for the next session.
+I judged 10 of the 13 waiting problems. The other 3 are still pending, and the profile is saved.
 
-Eight of the ten were clean on the first paste:
-- **Clean:** lc173 (BST iterator), lc33 (rotated search), lc74 (2D matrix search), lc69 (sqrt), lc76 (min window substring), lc433 (BFS mutation), lc172 (trailing zeroes) and lc19 (remove nth from end).
-- **Your grades were harsher than the code:** you graded lc172 and lc19 yellow, but both were correct. lc19 used an array of node pointers, which costs O(n) space. The two-pointer version uses O(1).
-- **lc433 caveat:** it marks nodes seen when popped instead of when pushed. That only worked because the bank is tiny.
+- **Clean (7):** lc200, lc105, lc300, lc909, lc68, lc86 and lc215. lc909 is the one to notice. Its visited set was a gap before, and this time it's there and marked on push. My grades are only my read of the code, since I didn't run it.
+- **Why some grades looked worse than the code:** your r and y grades on lc300, lc68 and lc50, and your y grades on lc86, lc200 and lc105, mostly come from wall time or a misfiled paste, not from the code. For lc68, paste 1 was lc50's code, so I judged paste 2.
+- **lc189:** you didn't reduce `k` mod `n`, so any `k >= n` reads out of bounds. This is the second time this edge has come up.
+- **lc50:** you widened to `long long` but `helper` still takes an `int`. `-N` narrows back for `INT_MIN`. It returns the right answer anyway, but only by luck.
+- **lc135:** only the left-to-right pass was saved, so I graded the fragment y.
+- **lc200:** it marks cells visited when popped, not when pushed. It's correct, but cells get queued more than once.
 
-Two had slips:
-- **lc135 (Candy):** you had the right two-pass idea with `max` in the second pass. In paste 1 the first loop ran left to right but used the right-to-left rule, `a[i] = a[i+1] + 1`. On `[1,2,3]` it returns 5 instead of 6. Paste 2 fixed it. The cause is wrong-state-update, a repeat flaw: check which neighbour you read against the loop direction.
-- **lc373 (K Pairs):** you recognised the k-way merge heap right away. Paste 1 pushed `(x, y+1)` with no bounds check, so the comparator reads past the end of `nums2`. That's an off-by-one, and you fixed it in the next paste.
-
-Both slips were small indexing and bounds mistakes, not missed patterns. Hand-tracing a tiny input like an ascending 3-element array before running would catch both. These labels are my judgement from reading the code, not measurements.
+Across these, the recurring slips were a missing edge case (`k` mod `n`) and an integer type that didn't match after widening. The patterns themselves held up.

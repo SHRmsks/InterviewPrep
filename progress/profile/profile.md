@@ -1,16 +1,16 @@
-Language: C++. Reviews 11-09 to 12-02 (75), 12-16 (9), 12-17 (5), 12-20 (6), 12-21 (8), 12-25 (10), 12-26 (10). Labels are my judgement, not measurements. 3 still pending.
+Language: C++. Reviews 11-09 to 12-27 (~140 judged). Labels are my judgement, not measurements. 3 still pending.
 
-Recognition: strong. Solid: tree BFS/DFS/dp, windows (lc76 clean), two pointers, binary search (lc4, lc33, lc74, lc69 clean), prefix/suffix, knapsack, trie, hash grouping, backtracking+memo, design, BST iterator (lc173), grid dp, matrix walk, intervals, cycle detect, BFS steps (lc433), math (lc172). Weak spot: graph/grid "minimize the max".
+Recognition: strong. Solid: tree BFS/DFS/dp/build, windows, two pointers, binary search (lc300), prefix/suffix, knapsack, trie, hash, backtracking, design, BST iterator, grid dp, flood fill, matrix walk, intervals, cycle detect, BFS steps (lc909 clean now), math, stack, greedy construct, take-or-skip dp, heap top-k, linked-list split, simulation (lc68). Weak spot: graph/grid "minimize the max".
 
-12-26 batch (10): 8 clean b. lc373 paste 1: no y+1<n bound before push (off-by-one), fixed next paste. lc135 paste 1: two-pass idea right but loop direction crossed with the rule (a[i]=a[i+1]+1 in a left-to-right loop), wrong-state-update; paste 2 right. Their r/y grades often track wall time, not code. lc172 and lc19 they graded y, code was correct (lc19 used a pointer array, O(n) space, not lead/lag).
+Latest batch (10): 7 clean b, 3 y. lc189 had no k %= n (missed-edge-input, second time). lc50 widened to long long but helper takes int (overflow, correct by luck). lc135 only the left pass was saved, judged y. lc68 paste 1 was lc50 code, so I judged paste 2. Their r/y grades (lc300, lc68, lc50, lc86, lc200, lc105) track wall time or misfiled pastes, not code.
 
 Recurring flaws:
-- wrong-state-update, top overall: lc3699, lc211 (twice), lc756, lc853, lc354, lc1631, lc4, lc909, lc399, lc123, lc135. Ask: what state does the recursion or dp carry, and which row or node do I read? In two-pass loops, match loop direction to the neighbour read.
-- missing-piece: lc2593, lc638, lc380, lc212 (old), lc427, lc909 visited. Check each push has its pop, each branch a return, each BFS a visited set.
-- Unsure first pastes carry many small bugs. Hand-trace a tiny input (ascending [1,2,3], length 1, j=0) before running; check dp and heap-push bounds.
+- wrong-state-update, top: lc3699, lc211 x2, lc756, lc853, lc354, lc1631, lc4, lc909, lc399, lc123, lc135. Ask: what state does the recursion or dp carry, and which row or node do I read? In two-pass loops, match loop direction to the neighbour read.
+- missing-piece: lc2593, lc638, lc380, lc212, lc427, lc909. Each push needs its pop, each branch a return, each BFS a visited set.
+- Unsure first pastes carry many small bugs. Hand-trace a tiny input (length 1, j=0, k>n) before running; check dp and heap bounds.
 - library-misuse: end() for back(), % on double, deque front ref then pop, arr[i]= on empty vector, min() with one arg.
-- off-by-one: lc3439, lc756, lc3699, lc4, lc123, lc373. wrong-condition: lc638, lc399. overflow: lc2593, lc2680, lc3699; unsigned size() subtraction.
+- off-by-one: lc3439, lc756, lc3699, lc4, lc123, lc373. wrong-condition: lc638, lc399. overflow: lc2593, lc2680, lc3699, lc50; unsigned size() subtraction. missed-edge-input: lc189 x2.
 
-Habits: don't rewrite a working answer (lc69). Seek a hint when stuck over 30 min. Mark BFS seen on push, not pop.
+Habits: don't rewrite a working answer (lc69, lc274). Hint after 30 min stuck. Mark BFS seen on push (lc200 marked on pop: correct, but queues duplicates). Check param types after widening.
 
-Watch: dp and heap bounds, visited sets, two-pass direction, undo steps, minimax path.
+Watch: dp and heap bounds, visited sets, two-pass direction, undo steps, minimax path, k mod n, int vs long long params.
